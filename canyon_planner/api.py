@@ -1,0 +1,133 @@
+"""
+FastAPI application that exposes canyon-planner as an HTTP API.
+
+Why FastAPI over Flask or plain WSGI?
+- FastAPI is async-native (ASGI), which matters here because run_planner()
+  makes many sequential HTTP requests inside a blocking loop. Using
+  asyncio.to_thread() lets the server handle other requests while one
+  planning session is in progress, rather than blocking the whole process.
+- FastAPI auto-generates an OpenAPI schema at /docs, which makes it easy
+  to explore and test the API without writing a client first.
+- Pydantic is already a dependency (used by our models), and FastAPI uses
+  Pydantic natively for request/response validation — no extra glue needed.
+
+Current limitation: run_planner() is synchronous (it uses the Anthropic SDK's
+blocking client). We run it in a thread pool via asyncio.to_thread() so the
+event loop stays unblocked. A future improvement would be to use the async
+Anthropic client throughout.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import uvicorn
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from .models import PlannerResponse
+from .orchestrator import parse_constraints_from_prompt, run_planner
+
+# ---------------------------------------------------------------------------
+# App setup
+# ---------------------------------------------------------------------------
+
+# FastAPI() creates the ASGI application. The title and version appear in the
+# auto-generated /docs UI.
+app = FastAPI(title="Canyon Planner API", version="0.1.0")
+
+# CORS (Cross-Origin Resource Sharing) middleware.
+#
+# Browsers block JavaScript from calling an API on a different origin (domain
+# + port) unless the server explicitly allows it. Our React dev server will
+# run on localhost:5173 and the API on localhost:8000 — different ports =
+# different origins, so we need CORS.
+#
+# allow_origins=["*"] allows any origin. This is fine for local development
+# but should be locked down (e.g. ["http://localhost:5173"]) before
+# deploying publicly.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# ---------------------------------------------------------------------------
+# Request / response models
+# ---------------------------------------------------------------------------
+
+class PlanRequest(BaseModel):
+    """
+    Body of POST /plan.
+
+    We accept the raw natural-language prompt rather than pre-parsed
+    constraints — this keeps the API surface simple and lets the LLM
+    parsing step happen server-side, the same way the CLI works.
+    """
+    prompt: str
+
+
+# PlannerResponse (from models.py) is already a Pydantic BaseModel, so
+# FastAPI can serialize it directly to JSON. No adapter needed.
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+@app.get("/health")
+async def health() -> dict:
+    """
+    Lightweight liveness check. Returns 200 immediately with no side effects.
+    Useful for load balancers and for confirming the server is up before
+    sending a slow /plan request.
+    """
+    return {"status": "ok"}
+
+
+@app.post("/plan", response_model=PlannerResponse)
+async def plan(request: PlanRequest) -> PlannerResponse:
+    """
+    Run the canyon planner for a given natural-language prompt.
+
+    This is a slow endpoint — expect 30–90 seconds depending on how many
+    canyons need to be researched and how many cache hits there are.
+
+    Why async + asyncio.to_thread?
+    FastAPI routes are async functions, which means they run on the event
+    loop. If we called run_planner() directly, it would block the entire
+    event loop for the duration of the planning session — no other requests
+    could be served. asyncio.to_thread() offloads the blocking call to a
+    thread pool, freeing the event loop to handle other requests concurrently.
+    """
+    try:
+        # Step 1: parse natural language into structured UserConstraints.
+        # This is a fast (~1s) Haiku call.
+        constraints = await asyncio.to_thread(parse_constraints_from_prompt, request.prompt)
+
+        # Step 2: run the full agentic planning loop.
+        # This is the slow part (30–90s) — it researches each canyon.
+        result = await asyncio.to_thread(run_planner, constraints)
+
+        return result
+
+    except ValueError as e:
+        # ValueError is raised for user-facing problems like "could not geocode origin"
+        # or "no canyons match constraints". 422 Unprocessable Entity is the right
+        # HTTP status — the request was well-formed but semantically invalid.
+        raise HTTPException(status_code=422, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+def serve() -> None:
+    """
+    Start the uvicorn server. Registered as the `canyon-planner-api` script
+    in pyproject.toml so you can run it with: canyon-planner-api
+
+    reload=True watches for file changes and restarts automatically — handy
+    during development, should be False in production.
+    """
+    uvicorn.run("canyon_planner.api:app", host="0.0.0.0", port=8000, reload=True)

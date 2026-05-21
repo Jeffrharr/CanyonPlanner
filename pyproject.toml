@@ -12,10 +12,13 @@ dependencies = [
     "beautifulsoup4>=4.12",
     "ddgs>=0.1",
     "python-dotenv>=1.0",
+    "fastapi>=0.136.1",
+    "uvicorn>=0.47.0",
 ]
 
 [project.scripts]
 canyon-planner = "canyon_planner.cli:main"
+canyon-planner-api = "canyon_planner.api:serve"
 
 [build-system]
 requires = ["hatchling"]
