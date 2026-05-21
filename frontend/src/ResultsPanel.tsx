@@ -1,0 +1,185 @@
+/**
+ * ResultsPanel.tsx — renders the list of canyon recommendations.
+ *
+ * This is a child component — it receives data from App.tsx via "props"
+ * (short for properties). Props are React's way of passing data down the
+ * component tree. They work like function arguments, because that's literally
+ * what they are.
+ *
+ * The pattern:
+ *   Parent holds state → passes it down as props → child renders it
+ *
+ * Children never modify props directly. If a child needs to change parent
+ * state, the parent passes a setter function as a prop too. We don't need
+ * that here since ResultsPanel is purely display.
+ */
+
+import type { CanyonRecommendation, PlannerResponse } from './types'
+
+// ---------------------------------------------------------------------------
+// Props types
+// ---------------------------------------------------------------------------
+
+// In TypeScript, we define the shape of props as an interface.
+// This gives you autocomplete and compile-time checking when you use the component.
+interface ResultsPanelProps {
+  response: PlannerResponse
+}
+
+interface CanyonCardProps {
+  rec: CanyonRecommendation
+}
+
+// ---------------------------------------------------------------------------
+// CanyonCard — one card per canyon recommendation
+// ---------------------------------------------------------------------------
+
+function CanyonCard({ rec }: CanyonCardProps) {
+  // Destructuring in the parameter list: { rec } pulls `rec` out of the props
+  // object. Same as Python's def f(props): rec = props.rec, just inline.
+
+  const riskColor: Record<string, string> = {
+    low:      'text-green-700 bg-green-50 border-green-200',
+    moderate: 'text-yellow-700 bg-yellow-50 border-yellow-200',
+    high:     'text-red-700 bg-red-50 border-red-200',
+    unknown:  'text-slate-600 bg-slate-50 border-slate-200',
+  }
+
+  return (
+    <div className={`rounded-xl border p-5 ${rec.recommended
+      ? 'bg-white border-slate-200 shadow-sm'
+      : 'bg-slate-50 border-slate-200 opacity-75'}`}
+    >
+      {/* Canyon name + region */}
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-800">{rec.canyon}</h2>
+          <p className="text-sm text-slate-500">{rec.region}</p>
+        </div>
+
+        {/* Recommended badge */}
+        {rec.recommended
+          ? <span className="shrink-0 text-xs font-medium px-2 py-1 rounded-full
+                             bg-green-100 text-green-800">✓ Recommended</span>
+          : <span className="shrink-0 text-xs font-medium px-2 py-1 rounded-full
+                             bg-slate-100 text-slate-600">Not recommended</span>
+        }
+      </div>
+
+      {/* Description */}
+      <p className="mt-2 text-sm text-slate-600">{rec.description}</p>
+
+      {/* Stats row — a grid of quick-read facts */}
+      <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
+        <Stat label="Drive"       value={`${rec.drive_time_hours}hr`} />
+        <Stat label="Duration"    value={`~${rec.duration_hours}hr`} />
+        <Stat label="Rating"      value={rec.technical_rating} />
+        <Stat label="Rappels"     value={rec.num_drops === 0
+          ? 'none'
+          : `${rec.num_drops} (max ${rec.max_rappel_ft}ft)`}
+        />
+        <Stat label="Potholes"    value={rec.pothole ? 'yes' : 'no'} />
+        <Stat label="Permit"      value={rec.permit_required ? 'required' : 'none'} />
+        {rec.danger_rating &&
+          <Stat label="Danger" value={rec.danger_rating} danger />
+        }
+      </div>
+
+      {/* Flash flood risk */}
+      <div className={`mt-3 text-xs px-3 py-2 rounded-lg border ${riskColor[rec.flash_flood_risk]}`}>
+        <span className="font-medium">Flash flood: {rec.flash_flood_risk}</span>
+        {rec.flash_flood_notes && ` — ${rec.flash_flood_notes}`}
+      </div>
+
+      {/* Conditions */}
+      <div className="mt-2 text-xs text-slate-500">
+        <span className="font-medium">Conditions: </span>
+        {rec.conditions_summary}
+        {rec.conditions_age_days !== null &&
+          <span className="ml-1 text-slate-400">({rec.conditions_age_days}d ago)</span>
+        }
+      </div>
+
+      {/* Caveats */}
+      {rec.caveats.length > 0 && (
+        <ul className="mt-2 space-y-1">
+          {/* .map() transforms an array into JSX elements — like a list comprehension.
+              The `key` prop is required when rendering lists; React uses it to track
+              which items changed. Use something stable and unique — index is a
+              last resort when there's no better identifier. */}
+          {rec.caveats.map((caveat, i) => (
+            <li key={i} className="text-xs text-amber-700 bg-amber-50 px-3 py-1 rounded">
+              ⚠ {caveat}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Stat — small label/value pair used inside CanyonCard
+// ---------------------------------------------------------------------------
+
+// This is a tiny "presentational" component — no state, just formatting.
+// Breaking it out avoids repeating the label/value markup 6 times in CanyonCard.
+function Stat({ label, value, danger = false }: { label: string; value: string; danger?: boolean }) {
+  return (
+    <div className="flex gap-1">
+      <span className="text-slate-400">{label}:</span>
+      <span className={danger ? 'font-semibold text-red-600' : 'text-slate-700'}>{value}</span>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// ResultsPanel — the exported top-level component
+// ---------------------------------------------------------------------------
+
+export function ResultsPanel({ response }: ResultsPanelProps) {
+  const recommended = response.recommendations.filter(r => r.recommended)
+  const notRecommended = response.recommendations.filter(r => !r.recommended)
+
+  return (
+    <div className="mt-8 space-y-4">
+      <p className="text-sm text-slate-500">
+        {recommended.length} recommended · {notRecommended.length} not recommended
+      </p>
+
+      {/* Recommended canyons first */}
+      {recommended.map(rec => (
+        <CanyonCard key={rec.canyon} rec={rec} />
+      ))}
+
+      {/* Not-recommended canyons, collapsed visually */}
+      {notRecommended.length > 0 && (
+        <>
+          {/* The <> </> is a React Fragment — a way to wrap multiple elements
+              without adding an extra div to the DOM. */}
+          <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mt-6">
+            Also researched — not recommended
+          </p>
+          {notRecommended.map(rec => (
+            <CanyonCard key={rec.canyon} rec={rec} />
+          ))}
+        </>
+      )}
+
+      {/* Flash flood outlook link */}
+      {response.flash_flood_outlook_url && (
+        <p className="text-xs text-slate-400 mt-4">
+          Flash flood outlook:{' '}
+          <a
+            href={response.flash_flood_outlook_url}
+            target="_blank"
+            rel="noreferrer"
+            className="text-blue-500 hover:underline"
+          >
+            {response.flash_flood_outlook_url}
+          </a>
+        </p>
+      )}
+    </div>
+  )
+}

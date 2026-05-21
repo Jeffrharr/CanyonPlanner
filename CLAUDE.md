@@ -18,6 +18,27 @@ canyon-planner -n 5 "..."        # stop after 5 recommended canyons (default: 3)
 
 Requires `ANTHROPIC_API_KEY` in `.env`.
 
+## Frontend
+
+React + TypeScript + Tailwind, scaffolded with Vite. Lives in `frontend/`.
+
+```bash
+# Install dependencies (first time)
+cd frontend && npm install
+
+# Start dev server (proxies /api/* to localhost:8000)
+npm run dev       # → http://localhost:5173
+
+# Production build
+npm run build
+```
+
+Run the API and the dev server at the same time for full end-to-end dev.
+
+**⚠ Type sync:** `frontend/src/types.ts` is a manual TypeScript mirror of the Python
+Pydantic models. Any change to `models.py` (`CanyonRecommendation`, `PlannerResponse`)
+must be mirrored in `types.ts` in the same commit. See `canyon_planner/DECISIONS.md`.
+
 ## Tests
 
 ```bash

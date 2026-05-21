@@ -4,6 +4,20 @@ Rationale for non-obvious choices in CanyonPlanner.
 
 ---
 
+## TypeScript types in `frontend/src/types.ts` are a manual mirror of Python models
+
+**Decision:** The frontend's TypeScript interfaces (`CanyonRecommendation`, `PlannerResponse`, etc.) are hand-written copies of the Pydantic models in `models.py`. There is no automatic sync between the two.
+
+**Why:** For a project this size, manual mirroring is fast to set up and easy to understand. The alternative — auto-generating TypeScript from the FastAPI OpenAPI schema using `openapi-typescript` — requires a running server at code-gen time and adds tooling complexity.
+
+**Tradeoff:** Silent drift. If you add a field to `CanyonRecommendation` in Python and forget to add it to `types.ts`, the frontend compiles fine but the new field is invisible to TypeScript. At runtime the data is there (JSON doesn't enforce types), but you won't get autocomplete or type errors pointing you to the bug.
+
+**Rule:** Any change to `models.py` that touches `CanyonRecommendation` or `PlannerResponse` must include a matching update to `frontend/src/types.ts` in the same commit.
+
+**Future path:** When the API stabilizes, replace manual types with `npx openapi-typescript http://localhost:8000/openapi.json -o frontend/src/api.d.ts` and import from there instead.
+
+---
+
 ## Prefer `Literal` types over plain `str` for constrained fields
 
 **Decision:** Any field with a fixed set of valid string values uses a `Literal` type alias (e.g. `ExperienceLevel`, `DangerRating`, `FlashFloodRisk`) defined in `models.py` and imported where needed. Plain `str` is reserved for genuinely free-form fields (names, descriptions, URLs, ACA technical ratings).

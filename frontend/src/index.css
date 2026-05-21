@@ -1,0 +1,11 @@
+/* This single import activates all of Tailwind's utility classes.
+   Tailwind v4 scans your source files automatically — no config needed. */
+@import "tailwindcss";
+
+/* A small amount of global CSS is fine alongside Tailwind for things
+   that don't map cleanly to utilities, like base body styles. */
+body {
+  margin: 0;
+  background-color: #f8fafc;
+  font-family: system-ui, sans-serif;
+}
