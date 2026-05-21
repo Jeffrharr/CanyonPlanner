@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+
+import anthropic
+
+from . import cache as spec_cache
+from .canyons import filter_canyons
+from .models import CanyonRecommendation, PlannerResponse, UserConstraints
+from .prompts import SYSTEM_PROMPT, build_user_message
+from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
+
+MODEL = "claude-haiku-4-5-20251001"
+PARSE_MODEL = "claude-haiku-4-5-20251001"
+MAX_ITERATIONS = 30
+MAX_DRIVE_HOURS = 8.0
+
+TOOL_DEFS = [
+    {
+        "name": "web_search",
+        "description": (
+            "Search the web for canyon route information, trip reports, and weather. "
+            "Use targeted queries like '[canyon name] canyoneeringusa.com' for route specs "
+            "or '[canyon name] trip report 2026 site:roadtripwithryan.com' for conditions."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Search query"},
+                "max_results": {
+                    "type": "integer",
+                    "description": "Number of results to return (default 5)",
+                    "default": 5,
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "name": "web_fetch",
+        "description": (
+            "Fetch and read the full text content of a specific URL — use for canyoneeringusa.com "
+            "route pages, roadtripwithryan.com trip reports, or NWS weather pages."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "URL to fetch"},
+            },
+            "required": ["url"],
+        },
+        # Cache the tool definitions along with the system prompt
+        "cache_control": {"type": "ephemeral"},
+    },
+]
+
+
+def _execute_tool(name: str, inputs: dict) -> str:
+    if name == "web_search":
+        return web_search(inputs["query"], inputs.get("max_results", 5))
+    if name == "web_fetch":
+        return web_fetch(inputs["url"])
+    return json.dumps({"error": f"unknown tool: {name}"})
+
+
+def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
+    text = "".join(
+        block.text for block in response.content if hasattr(block, "text")
+    )
+
+    # Try fenced JSON block first, then bare object
+    m = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    if not m:
+        m = re.search(r"(\{.*\})", text, re.DOTALL)
+    if not m:
+        raise ValueError(f"No JSON found in Claude response:\n{text[:500]}")
+
+    data = json.loads(m.group(1))
+
+    recs = []
+    for r in data.get("recommendations", []):
+        age = r.get("conditions_age_days")
+        # Null out ages that are clearly miscalculated (negative or impossibly large)
+        if age is not None and (age < 0 or age > 730):
+            r["conditions_age_days"] = None
+            r["recommended"] = False
+            caveats = r.get("caveats", [])
+            if not any("stale" in c.lower() for c in caveats):
+                caveats.append("Conditions data age could not be verified — treat as stale")
+            r["caveats"] = caveats
+        recs.append(CanyonRecommendation(**r))
+
+    recommendations = recs
+    return PlannerResponse(
+        recommendations=recommendations,
+        flash_flood_outlook_url=data.get("flash_flood_outlook_url"),
+        generated_at=datetime.now(timezone.utc),
+    )
+
+
+_CONSTRAINT_SYSTEM = """\
+Extract Utah canyoneering trip constraints from the user's message.
+Today's date is {today}. If no date is mentioned, assume the next upcoming weekend.
+If duration is not mentioned, assume 6 hours.
+If group size is not mentioned, assume 4.
+
+For experience, output a JSON array of allowed levels from ["beginner", "intermediate", "expert"].
+Examples:
+- "beginner" → ["beginner"]
+- "intermediate" → ["intermediate"]
+- "expert" → ["expert"]
+- "intermediate or expert" / "intermediate to expert" / "intermediate+" → ["intermediate", "expert"]
+- "beginner or intermediate" → ["beginner", "intermediate"]
+- "all levels" / "any experience" → ["beginner", "intermediate", "expert"]
+- Not mentioned → ["intermediate"]
+
+For max_results: if the user requests a specific number of options or recommendations
+(e.g. "give me 5 options", "I want 4 choices", "show me 2 canyons"), set max_results to
+that number. Otherwise default to 3.
+
+Reply with ONLY a JSON object — no prose:
+{{
+  "origin": "City, State",
+  "start_date": "YYYY-MM-DD",
+  "end_date": "YYYY-MM-DD",
+  "max_duration_hours": 6.0,
+  "experience": ["beginner"|"intermediate"|"expert", ...],
+  "group_size": 4,
+  "pothole_preference": false,
+  "max_results": 3
+}}
+"""
+
+
+def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserConstraints:
+    """Use a fast Claude model to extract structured constraints from natural language."""
+    client = anthropic.Anthropic()
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    if verbose:
+        print("Parsing trip constraints from prompt...")
+
+    response = client.messages.create(
+        model=PARSE_MODEL,
+        max_tokens=256,
+        system=_CONSTRAINT_SYSTEM.format(today=today),
+        messages=[{"role": "user", "content": prompt}],
+    )
+
+    text = response.content[0].text.strip()
+    # Strip markdown fences if present
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
+    data = json.loads(text)
+
+    experience_raw = data.get("experience", ["intermediate"])
+    experience: list[str] = (
+        experience_raw if isinstance(experience_raw, list) else [experience_raw]
+    )
+
+    return UserConstraints(
+        origin=data["origin"],
+        date_range=(data["start_date"], data["end_date"]),
+        max_duration_hours=float(data["max_duration_hours"]),
+        experience=experience,
+        group_size=int(data.get("group_size", 4)),
+        pothole_preference=bool(data.get("pothole_preference", False)),
+        max_results=int(data.get("max_results", 3)),
+    )
+
+
+def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerResponse:
+    client = anthropic.Anthropic()
+
+    # --- Pre-fetch: geocode, drive times, NWS ---
+    if verbose:
+        print(f"Geocoding {constraints.origin!r}...")
+    origin_coords = geocode(constraints.origin)
+    if not origin_coords:
+        raise ValueError(f"Could not geocode origin: {constraints.origin!r}")
+    origin_lat, origin_lon = origin_coords
+
+    candidates = filter_canyons(
+        max_duration=constraints.max_duration_hours,
+        experience=constraints.experience,
+    )
+    if not candidates:
+        raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
+
+    if verbose:
+        print(f"Calculating drive times for {len(candidates)} candidates...")
+    drive_times: dict[str, float] = {}
+    for canyon in candidates:
+        dt = get_drive_time_hours(origin_lat, origin_lon, canyon.trailhead_lat, canyon.trailhead_lon)
+        if dt is not None:
+            drive_times[canyon.name] = dt
+
+    # Re-filter after drive times are known
+    candidates = filter_canyons(
+        max_duration=constraints.max_duration_hours,
+        experience=constraints.experience,
+        drive_times=drive_times,
+        max_drive_hours=MAX_DRIVE_HOURS,
+        max_candidates=5,
+    )
+
+    if not candidates:
+        raise ValueError(
+            f"No canyons within {MAX_DRIVE_HOURS}hr drive of {constraints.origin}. "
+            "Try a different origin."
+        )
+
+    if verbose:
+        print("Fetching NWS flash flood alerts...")
+    nws_data = get_nws_flash_flood_alerts()
+
+    # --- Load spec + conditions + flash flood caches ---
+    cached_specs = spec_cache.load()
+    cached_conditions = spec_cache.load_conditions()
+    cached_flash_flood = spec_cache.load_flash_flood()
+    cached_spec_hit = sum(1 for c in candidates if c.name in cached_specs)
+    cached_cond_hit = sum(1 for c in candidates if c.name in cached_conditions)
+    cached_ff_hit = sum(1 for c in candidates if c.name in cached_flash_flood)
+    if verbose:
+        if cached_spec_hit:
+            print(f"Spec cache: {cached_spec_hit}/{len(candidates)} canyons cached (skipping Phase 1 for those)")
+        if cached_cond_hit:
+            print(f"Conditions cache: {cached_cond_hit}/{len(candidates)} canyons cached (skipping Phase 2 for those)")
+        if cached_ff_hit:
+            print(f"Flash flood cache: {cached_ff_hit}/{len(candidates)} canyons cached (skipping Phase 3 for those)")
+
+    # --- Build initial message ---
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    user_message = build_user_message(
+        constraints, candidates, drive_times, nws_data,
+        today=today, cached_specs=cached_specs, cached_conditions=cached_conditions,
+        cached_flash_flood=cached_flash_flood,
+        max_results=constraints.max_results,
+    )
+    messages: list[dict] = [{"role": "user", "content": user_message}]
+
+    # --- Agentic loop ---
+    for iteration in range(MAX_ITERATIONS):
+        if verbose:
+            print(f"Claude turn {iteration + 1}...")
+
+        response = client.messages.create(
+            model=MODEL,
+            max_tokens=16384,
+            system=[
+                {
+                    "type": "text",
+                    "text": SYSTEM_PROMPT,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            tools=TOOL_DEFS,
+            messages=messages,
+        )
+
+        if response.stop_reason == "end_turn":
+            result = _parse_response(response)
+            # Persist newly discovered specs and conditions for future runs
+            updated_specs = spec_cache.update_from_recommendations(cached_specs, result.recommendations)
+            spec_cache.save(updated_specs)
+            updated_conds = spec_cache.update_conditions_from_recommendations(cached_conditions, result.recommendations)
+            spec_cache.save_conditions(updated_conds)
+            updated_ff = spec_cache.update_flash_flood_from_recommendations(cached_flash_flood, result.recommendations)
+            spec_cache.save_flash_flood(updated_ff)
+            if verbose:
+                new_specs = len(updated_specs) - cached_spec_hit
+                new_conds = len(updated_conds) - cached_cond_hit
+                new_ff = len(updated_ff) - cached_ff_hit
+                if new_specs > 0:
+                    print(f"Spec cache: saved {new_specs} new canyon spec(s)")
+                if new_conds > 0:
+                    print(f"Conditions cache: saved {new_conds} new condition report(s)")
+                if new_ff > 0:
+                    print(f"Flash flood cache: saved {new_ff} new assessment(s)")
+            return result
+
+        if response.stop_reason == "tool_use":
+            messages.append({"role": "assistant", "content": response.content})
+
+            tool_results = []
+            for block in response.content:
+                if block.type == "tool_use":
+                    if verbose:
+                        arg_preview = json.dumps(block.input)[:80]
+                        print(f"  → {block.name}({arg_preview})")
+                    result = _execute_tool(block.name, block.input)
+                    tool_results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": block.id,
+                            "content": result,
+                        }
+                    )
+            messages.append({"role": "user", "content": tool_results})
+            continue
+
+        # max_tokens or other unexpected stop
+        raise RuntimeError(f"Unexpected stop_reason: {response.stop_reason!r}")
+
+    raise RuntimeError(f"Exceeded {MAX_ITERATIONS} iterations without a result.")

@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+from datetime import date
+
+from .canyons import CanyonSpec
+from .models import UserConstraints
+
+SYSTEM_PROMPT = """\
+You are an expert Utah canyoneering trip advisor. Your job is to research candidate canyons
+and produce safety-first, data-driven trip recommendations.
+
+## Research Budget
+You have a limited number of tool calls. Be efficient:
+- **1 search + 1 fetch** per canyon for route specs (canyoneeringusa.com) — **skip if marked ✓ CACHED SPECS**
+- **1 search + 1 fetch** per canyon for conditions (roadtripwithryan.com) — **skip if marked ✓ CACHED CONDITIONS**
+- **1 search** for the flash flood outlook (shared across all canyons) — **skip per canyon if marked ✓ CACHED FLASH FLOOD**
+- Do not retry failed fetches more than once with a different URL
+
+## Research Process (do this for EVERY candidate canyon)
+
+### Phase 1 — Route Specs (from canyoneeringusa.com)
+Search or fetch canyoneeringusa.com for each canyon. Extract:
+- Technical rating (ACA format: e.g. "2B", "3C IV")
+- Number of rappels and the longest rappel length **in feet**
+- Whether potholes are present
+- Permit requirements and max group size
+- Danger rating if noted: R = serious injury/death possible from mistakes; X = fatal mistakes likely
+- A 1–2 sentence description of what makes this canyon interesting
+
+Effective search: `[canyon name] canyoneeringusa.com` then fetch the result URL.
+
+### Phase 2 — Conditions (from roadtripwithryan.com and web)
+Search roadtripwithryan.com and the wider web for trip reports from the **last 90 days**
+(last 30 preferred). Extract:
+- Pothole water depth with the report date ("chest deep as of May 12")
+- Anchor / rigging condition notes
+- Road access conditions (dirt roads, wash crossings)
+- Any hazard flags (high water, rockfall, dangerous fixed lines)
+
+Record the report date — conditions_age_days matters for safety.
+
+### Phase 3 — Flash Flood Outlook
+Check the NWS flash flood outlook for the user's target dates and upstream watersheds.
+Important: a canyon can flood from a storm miles upstream — always assess the full watershed,
+not just local conditions.
+Search: `NWS flash flood outlook [region] [dates]` and fetch weather.gov for specifics.
+
+---
+
+## Output
+
+After completing ALL research, output a single JSON code block (no other text after it):
+
+```json
+{
+  "recommendations": [
+    {
+      "canyon": "Little Wild Horse",
+      "region": "San Rafael Swell",
+      "description": "One of Utah's premier beginner slots — sinuous sculpted narrows with optional pothole swimming.",
+      "drive_time_hours": 4.5,
+      "duration_hours": 4.0,
+      "technical_rating": "2B III",
+      "num_drops": 0,
+      "max_rappel_ft": 0,
+      "danger_rating": null,
+      "pothole": true,
+      "permit_required": false,
+      "permit_available": null,
+      "flash_flood_risk": "low",
+      "flash_flood_notes": "No active watches. 10% precip Saturday, upstream dry.",
+      "conditions_summary": "Potholes knee-deep as of May 15. Dry approach road.",
+      "conditions_source": "RoadTrip Ryan, May 15 2026",
+      "conditions_age_days": 9,
+      "recommended": true,
+      "caveats": []
+    }
+  ],
+  "flash_flood_outlook_url": "https://www.weather.gov/slc/ffoutlook"
+}
+```
+
+---
+
+## Rules
+
+- `flash_flood_risk`: `"low"` | `"moderate"` | `"high"` | `"unknown"`
+- Set `recommended=false` if `flash_flood_risk` is `"high"`
+- Set `recommended=false` if `conditions_age_days` is null or > 14 (conditions must be within the past 2 weeks to recommend)
+- Set `recommended=false` if `danger_rating` is `"R"` or `"X"` and the experience level list includes `"beginner"` or `"intermediate"` but not `"expert"` (i.e., no expert in party)
+- Always add a caveat for R/X-rated canyons even if the party is expert level
+- `permit_available` is always `null` (V1 — permit checking not yet implemented)
+- `duration_hours` = the canyon's typical midpoint duration
+- `drive_time_hours` = use the pre-calculated value provided; do not estimate
+- If no trip report found within 90 days: set `conditions_summary` = "No recent reports found",
+  `conditions_source` = "web search", `conditions_age_days` = null, `recommended` = false
+- **Early stop:** Once you have the requested number of `recommended=true` canyons, output JSON immediately — do not research remaining candidates
+- Include all canyons you have researched (recommended or not); omit any candidates you never researched
+- Order: recommended canyons first (sorted by conditions recency), then not-recommended
+"""
+
+
+def _format_nws(nws_data: dict) -> str:
+    if nws_data.get("error"):
+        return f"NWS API unavailable: {nws_data['error']}"
+    if not nws_data.get("alerts"):
+        return "No active flash flood watches or warnings in Utah."
+    lines = [f"{nws_data['count']} active flash flood alert(s):"]
+    for a in nws_data["alerts"][:4]:
+        lines.append(f"  • {a['event']}: {a['headline']}")
+        lines.append(f"    Areas: {a['areas']}")
+    return "\n".join(lines)
+
+
+def build_user_message(
+    constraints: UserConstraints,
+    candidates: list[CanyonSpec],
+    drive_times: dict[str, float],
+    nws_data: dict,
+    today: str | None = None,
+    cached_specs: dict[str, dict] | None = None,
+    cached_conditions: dict[str, dict] | None = None,
+    cached_flash_flood: dict[str, dict] | None = None,
+    # max_results injected here (not in SYSTEM_PROMPT) to preserve prompt cache hits
+    # across runs with different values. See DECISIONS.md.
+    max_results: int = 3,
+) -> str:
+    cached_specs = cached_specs or {}
+    cached_conditions = cached_conditions or {}
+    cached_flash_flood = cached_flash_flood or {}
+    cached_spec_count = sum(1 for c in candidates if c.name in cached_specs)
+    cached_cond_count = sum(1 for c in candidates if c.name in cached_conditions)
+    cached_ff_count = sum(1 for c in candidates if c.name in cached_flash_flood)
+
+    canyon_lines = []
+    for c in candidates:
+        dt = drive_times.get(c.name)
+        dt_str = f"{dt}hr drive" if dt is not None else "drive time unknown"
+        header = (
+            f"- **{c.name}** ({c.region})  |  {dt_str}  |  ~{c.typical_duration_hours}hr  |  {c.experience_level}\n"
+            f"  Watershed: {', '.join(c.watershed_regions)}"
+        )
+        spec = cached_specs.get(c.name)
+        if spec:
+            drops = f"{spec['num_drops']} rappels, max {spec['max_rappel_ft']}ft" if spec["num_drops"] else "no rappels"
+            danger = f", **{spec['danger_rating']}-RATED**" if spec.get("danger_rating") else ""
+            spec_block = (
+                f"  ✓ **CACHED SPECS — skip Phase 1:**\n"
+                f"    Rating: {spec['technical_rating']}{danger}  |  {drops}  |  "
+                f"Pothole: {spec['pothole']}  |  Permit: {spec['permit_required']}\n"
+                f"    Description: {spec['description']}"
+            )
+        else:
+            spec_block = f"  → No cached specs. Run Phase 1 (canyoneeringusa.com lookup).\n  Search hint: {c.search_terms[0]}"
+
+        cond = cached_conditions.get(c.name)
+        if cond:
+            age_str = f"{cond['conditions_age_days']}d ago" if cond["conditions_age_days"] is not None else "age unknown"
+            cond_block = (
+                f"  ✓ **CACHED CONDITIONS — skip Phase 2:**\n"
+                f"    Summary: {cond['conditions_summary']}\n"
+                f"    Source: {cond['conditions_source']} ({age_str})"
+            )
+        else:
+            cond_block = "  → No cached conditions. Run Phase 2 (roadtripwithryan.com + web search)."
+
+        ff = cached_flash_flood.get(c.name)
+        if ff:
+            ff_block = (
+                f"  ✓ **CACHED FLASH FLOOD — skip Phase 3:**\n"
+                f"    Risk: {ff['flash_flood_risk']}  |  {ff['flash_flood_notes']}"
+            )
+        else:
+            ff_block = "  → No cached flash flood. Run Phase 3 (NWS outlook)."
+
+        canyon_lines.append(f"{header}\n{spec_block}\n{cond_block}\n{ff_block}")
+
+    today_date = date.fromisoformat(today) if today else date.today()
+    today_str = today_date.isoformat()
+    apr_2025_age = (today_date - date(2025, 4, 1)).days
+    may10_age = (today_date - date(2026, 5, 10)).days
+
+    cache_notes = []
+    if cached_spec_count:
+        cache_notes.append(f"{cached_spec_count}/{len(candidates)} canyons have cached specs (skip Phase 1)")
+    if cached_cond_count:
+        cache_notes.append(f"{cached_cond_count}/{len(candidates)} canyons have cached conditions (skip Phase 2)")
+    if cached_ff_count:
+        cache_notes.append(f"{cached_ff_count}/{len(candidates)} canyons have cached flash flood (skip Phase 3)")
+    cached_note = f"\n**{' · '.join(cache_notes)}.**" if cache_notes else ""
+
+    return f"""\
+Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
+
+**Today's date is {today_str}.** Use this as the reference when computing \
+`conditions_age_days`. A report from April 1 2025 is {apr_2025_age} days old today; \
+a report from May 10 2026 is {may10_age} days old. Double-check arithmetic before writing this field.
+
+## User Constraints
+- **Origin:** {constraints.origin}
+- **Dates:** {constraints.date_range[0]} to {constraints.date_range[1]}
+- **Max trip duration:** {constraints.max_duration_hours} hours
+- **Experience level:** {" or ".join(constraints.experience)}
+- **Group size:** {constraints.group_size}
+- **Pothole preference:** {"yes — looking for pothole canyons" if constraints.pothole_preference else "no strong preference"}
+
+## Candidate Canyons
+Drive times are pre-calculated from {constraints.origin} — use these values exactly.
+
+{chr(10).join(canyon_lines)}
+
+## NWS Flash Flood Status (Utah, checked now)
+{_format_nws(nws_data)}
+
+---
+
+For each canyon:
+- Skip Phase 1 if specs are marked ✓ CACHED SPECS above.
+- Skip Phase 2 if conditions are marked ✓ CACHED CONDITIONS above — copy those values directly into your JSON output.
+- Skip Phase 3 if flash flood is marked ✓ CACHED FLASH FLOOD above — copy those values directly into your JSON output.
+- Run any phase that is NOT marked as cached.
+
+Research canyons in the order listed above. After each canyon is fully researched \
+(all phases complete or cached), check: if you now have {max_results} or more \
+recommended canyons, stop immediately and output your JSON — do not research \
+remaining candidates. If you finish all {len(candidates)} candidates without \
+reaching {max_results} recommended, output JSON with what you have.
+"""

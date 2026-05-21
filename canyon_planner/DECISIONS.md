@@ -1,0 +1,70 @@
+# Design Decisions
+
+Rationale for non-obvious choices in CanyonPlanner.
+
+---
+
+## Prefer `Literal` types over plain `str` for constrained fields
+
+**Decision:** Any field with a fixed set of valid string values uses a `Literal` type alias (e.g. `ExperienceLevel`, `DangerRating`, `FlashFloodRisk`) defined in `models.py` and imported where needed. Plain `str` is reserved for genuinely free-form fields (names, descriptions, URLs, ACA technical ratings).
+
+**Why:** `Literal` types are checked by mypy/pyright, self-document the full value set without a separate comment, and let IDEs autocomplete valid values. The old pattern of `str  # "R" | "X"` comments is fragile — the comment can go stale and isn't checked by any tool.
+
+**Tradeoff:** Pydantic validates `Literal` fields at runtime, so LLM-generated JSON that produces an unexpected value will raise a `ValidationError` rather than silently passing through. This is the desired behavior — fail loudly rather than propagate a bad value into downstream logic.
+
+---
+
+## Experience as an explicit allowlist (`list[ExperienceLevel]`), not a ceiling
+
+**Decision:** `UserConstraints.experience` is `list[Literal["beginner","intermediate","expert"]]` — an explicit set of allowed levels. `filter_canyons` checks `canyon.experience_level in allowed`.
+
+**Why not a single ceiling string ("at most X")?**  
+The original design used a ceiling: "intermediate" meant beginner+intermediate canyons were included. But users saying "intermediate" don't want to be shown beginner canyons (too easy); users saying "intermediate or expert" want a range with a floor. A ceiling can't express a floor. An allowlist expresses both: `["intermediate"]` = only intermediate, `["intermediate","expert"]` = both.
+
+**Tradeoff:** Single-level queries now return fewer candidates. Mitigated by `filter_canyons` capping at 5 and the sort key preferring canyons closest to the top of the allowed range.
+
+---
+
+## `max_results` lives in `UserConstraints`, not as a loop counter in `run_planner`
+
+**Decision:** `max_results: int = 3` is a field on the model, not a local variable in the orchestrator.
+
+**Why?** The value needs to flow through three layers: CLI flag → model → `build_user_message` → Claude. Putting it on the model keeps the data flow explicit and lets `parse_constraints_from_prompt` extract it from natural language too ("give me 5 options").
+
+**CLI wins over NLP:** `model_copy(update={"max_results": n})` after NLP extraction ensures the explicit flag always overrides a natural-language mention.
+
+---
+
+## Short-circuit is prompt-driven, not Python-driven
+
+**Decision:** The early-stop logic is an instruction to Claude in the user message ("stop after N recommended"), not a Python check that interrupts the loop.
+
+**Why?** The Python side cannot know when a canyon is "fully recommended" mid-loop — tool call URLs are opaque, and Claude's internal reasoning is invisible between turns. The only reliable hook is `end_turn`. Giving Claude the threshold in the prompt lets it make the call with full context (it knows which canyons passed all three phases). The Python loop is unchanged.
+
+**Tradeoff:** Relies on model instruction-following. Claude could over-research, but given the explicit "stop immediately" wording and the research-budget framing, this is reliable in practice.
+
+---
+
+## `SYSTEM_PROMPT` is static; `max_results` lives in the user message
+
+**Decision:** The system prompt contains a general "stop once you have the requested number" rule. The specific integer is injected only in the per-request user message via `build_user_message(max_results=...)`.
+
+**Why?** The system prompt is marked `cache_control: ephemeral` — it's cached across turns within a session. If `max_results` were embedded in the system prompt, every run with a different value would bust the cache. Putting the number in the user message (which is never cached) preserves cache hits on the expensive system prompt.
+
+---
+
+## Two separate Claude calls: constraint extraction + agentic loop
+
+**Decision:** `parse_constraints_from_prompt` uses a separate fast Haiku call (256 max tokens) before the main agentic loop starts.
+
+**Why?** Structured extraction (JSON with known fields) is a much simpler task than multi-step research. Using a fast model here avoids spending the main loop's context budget on NLP parsing. It also keeps the constraint extraction testable in isolation.
+
+---
+
+## Cache is write-through after every successful run
+
+**Decision:** `spec_cache.save()`, `save_conditions()`, `save_flash_flood()` are called unconditionally after every `end_turn` result.
+
+**Why?** Any canyon that was researched in this run — even one that came back `recommended=false` — has valid spec and conditions data worth caching. Future runs skip Phase 1/2/3 for those canyons entirely, saving tool calls regardless of recommendation status.
+
+**Edge case:** Flash flood data is time-sensitive. The conditions cache stores `conditions_age_days`, so the agent can re-evaluate freshness on the next run. Stale conditions (`age_days > 14` or `null`) cause `recommended=false` to be set, so the agent will re-fetch on the next run when that canyon is a candidate again.
