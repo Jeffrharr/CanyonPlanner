@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass
 
 from .models import ExperienceLevel
@@ -296,8 +297,6 @@ CANYONS: list[CanyonSpec] = [
     ),
 ]
 
-_EXPERIENCE_RANK = {"beginner": 0, "intermediate": 1, "expert": 2}
-
 
 def filter_canyons(
     max_duration: float,
@@ -306,9 +305,10 @@ def filter_canyons(
     max_drive_hours: float = 8.0,
     max_candidates: int = 8,
 ) -> list[CanyonSpec]:
+    # Collect all canyons that pass the hard filters (duration, experience, drive time).
+    # Ordering is intentionally random so repeated queries with short-circuit produce variety.
+    # A weighted heuristic can replace this later — see DECISIONS.md.
     allowed = set(experience)
-    # Sort key uses max_rank so canyons at the top of the requested range come first
-    max_rank = max(_EXPERIENCE_RANK[e] for e in experience)
 
     result = []
     for canyon in CANYONS:
@@ -323,11 +323,5 @@ def filter_canyons(
             continue
         result.append(canyon)
 
-    def sort_key(c: CanyonSpec) -> tuple:
-        dt = (drive_times or {}).get(c.name, 99.0)
-        # Prefer canyons closer to the top of the requested range
-        exp_diff = abs(_EXPERIENCE_RANK[c.experience_level] - max_rank)
-        return (dt, exp_diff)
-
-    result.sort(key=sort_key)
+    random.shuffle(result)
     return result[:max_candidates]

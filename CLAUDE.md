@@ -18,6 +18,17 @@ canyon-planner -n 5 "..."        # stop after 5 recommended canyons (default: 3)
 
 Requires `ANTHROPIC_API_KEY` in `.env`.
 
+## Tests
+
+```bash
+uv run pytest tests/ -v
+```
+
+Tests cover: candidate filtering (`test_canyons.py`), Literal type enforcement
+(`test_models.py`), all three caches with TTL expiry (`test_cache.py`), and
+response parsing + prompt construction (`test_orchestrator.py`). No real API
+calls are made — the orchestrator tests stub the Anthropic `Message` type.
+
 ## Architecture
 
 ```
@@ -76,6 +87,7 @@ The loop runs up to `MAX_ITERATIONS = 30` turns. Each turn either:
 - Reaches `end_turn` and returns a JSON code block with all researched canyons
 
 The loop short-circuits as soon as Claude has `constraints.max_results` recommended canyons.
+Candidates are shuffled randomly before being sent to the agent, so repeated queries surface different canyons.
 
 ## Experience Levels
 

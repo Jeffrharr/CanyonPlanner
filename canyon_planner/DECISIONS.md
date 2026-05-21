@@ -14,6 +14,16 @@ Rationale for non-obvious choices in CanyonPlanner.
 
 ---
 
+## Candidate ordering is randomized, not sorted
+
+**Decision:** `filter_canyons()` shuffles eligible candidates with `random.shuffle()` before truncating to `max_candidates`. There is no sort by drive time or experience match.
+
+**Why:** With the short-circuit feature stopping at the first N recommended canyons, a deterministic sort always surfaces the same canyons. Randomization ensures variety across repeated queries with identical constraints.
+
+**Tradeoff:** A closer canyon is not guaranteed to appear before a distant one. A weighted heuristic (drive time, experience match, region diversity) would give better average results — deferred until there's a reason to tune it.
+
+---
+
 ## Experience as an explicit allowlist (`list[ExperienceLevel]`), not a ceiling
 
 **Decision:** `UserConstraints.experience` is `list[Literal["beginner","intermediate","expert"]]` — an explicit set of allowed levels. `filter_canyons` checks `canyon.experience_level in allowed`.
