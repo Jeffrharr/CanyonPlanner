@@ -21,6 +21,12 @@ from __future__ import annotations
 import asyncio
 
 import uvicorn
+from dotenv import load_dotenv
+
+# Load .env at import time so ANTHROPIC_API_KEY is available when the
+# Anthropic client initialises. The CLI does this in cli.py; the API
+# needs its own call since it has a different entry point.
+load_dotenv()
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
