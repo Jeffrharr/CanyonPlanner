@@ -15,14 +15,30 @@ import { useState } from 'react'
 import type { PlannerResponse } from './types'
 import { ResultsPanel } from './ResultsPanel'
 
+const STORAGE_KEY_RESULTS = 'canyon-planner-results'
+const STORAGE_KEY_PROMPT  = 'canyon-planner-prompt'
+
 export default function App() {
   // useState<T>(initialValue) returns [currentValue, setterFunction].
   // When you call the setter, React re-renders the component with the new value.
   // The generic <T> tells TypeScript what type the value is.
-  const [prompt, setPrompt] = useState<string>('')
+  //
+  // Lazy initializers (the () => ... form) run once on mount instead of on
+  // every render — important here because JSON.parse is non-trivial work.
+  // Restoring the prompt lets the user see what query produced the saved results.
+  const [prompt, setPrompt] = useState<string>(() =>
+    localStorage.getItem(STORAGE_KEY_PROMPT) ?? ''
+  )
   const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
-  const [results, setResults] = useState<PlannerResponse | null>(null)
+  const [results, setResults] = useState<PlannerResponse | null>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY_RESULTS)
+      return saved ? (JSON.parse(saved) as PlannerResponse) : null
+    } catch {
+      return null
+    }
+  })
 
   // Event handler — called when the user submits the form.
   // In TypeScript, React form events have explicit types like React.FormEvent.
@@ -53,6 +69,8 @@ export default function App() {
 
       const data: PlannerResponse = await response.json()
       setResults(data)
+      localStorage.setItem(STORAGE_KEY_RESULTS, JSON.stringify(data))
+      localStorage.setItem(STORAGE_KEY_PROMPT, prompt)
     } catch (err) {
       // err is typed as unknown in TypeScript — you have to narrow it before use.
       setError(err instanceof Error ? err.message : 'Something went wrong')
