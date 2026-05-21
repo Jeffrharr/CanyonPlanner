@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from datetime import datetime, timezone
 
@@ -11,6 +12,8 @@ from .canyons import filter_canyons
 from .models import CanyonRecommendation, PlannerResponse, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
 from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
+
+logger = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-4-5-20251001"
 PARSE_MODEL = "claude-haiku-4-5-20251001"
@@ -222,13 +225,10 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
     cached_spec_hit = sum(1 for c in candidates if c.name in cached_specs)
     cached_cond_hit = sum(1 for c in candidates if c.name in cached_conditions)
     cached_ff_hit = sum(1 for c in candidates if c.name in cached_flash_flood)
-    if verbose:
-        if cached_spec_hit:
-            print(f"Spec cache: {cached_spec_hit}/{len(candidates)} canyons cached (skipping Phase 1 for those)")
-        if cached_cond_hit:
-            print(f"Conditions cache: {cached_cond_hit}/{len(candidates)} canyons cached (skipping Phase 2 for those)")
-        if cached_ff_hit:
-            print(f"Flash flood cache: {cached_ff_hit}/{len(candidates)} canyons cached (skipping Phase 3 for those)")
+    logger.info(
+        "Cache hits for %d candidates — specs: %d, conditions: %d, flash flood: %d",
+        len(candidates), cached_spec_hit, cached_cond_hit, cached_ff_hit,
+    )
 
     # --- Build initial message ---
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -268,16 +268,13 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
             spec_cache.save_conditions(updated_conds)
             updated_ff = spec_cache.update_flash_flood_from_recommendations(cached_flash_flood, result.recommendations)
             spec_cache.save_flash_flood(updated_ff)
-            if verbose:
-                new_specs = len(updated_specs) - cached_spec_hit
-                new_conds = len(updated_conds) - cached_cond_hit
-                new_ff = len(updated_ff) - cached_ff_hit
-                if new_specs > 0:
-                    print(f"Spec cache: saved {new_specs} new canyon spec(s)")
-                if new_conds > 0:
-                    print(f"Conditions cache: saved {new_conds} new condition report(s)")
-                if new_ff > 0:
-                    print(f"Flash flood cache: saved {new_ff} new assessment(s)")
+            new_specs = len(updated_specs) - len(cached_specs)
+            new_conds = len(updated_conds) - len(cached_conditions)
+            new_ff = len(updated_ff) - len(cached_flash_flood)
+            logger.info(
+                "Cache saved after run — new specs: %d, conditions: %d, flash flood: %d",
+                new_specs, new_conds, new_ff,
+            )
             return result
 
         if response.stop_reason == "tool_use":

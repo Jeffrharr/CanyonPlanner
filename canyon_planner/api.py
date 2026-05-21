@@ -19,6 +19,7 @@ Anthropic client throughout.
 from __future__ import annotations
 
 import asyncio
+import logging
 
 import uvicorn
 from dotenv import load_dotenv
@@ -27,6 +28,16 @@ from dotenv import load_dotenv
 # Anthropic client initialises. The CLI does this in cli.py; the API
 # needs its own call since it has a different entry point.
 load_dotenv()
+
+# Attach a handler directly to the canyon_planner package logger so INFO
+# records (cache hits, misses, saves) appear in uvicorn's output.
+# uvicorn configures the root logger at WARNING, which would swallow our
+# INFO records if we relied on propagation alone. propagate=False prevents
+# duplicate output for WARNING+ records.
+_pkg_log = logging.getLogger("canyon_planner")
+_pkg_log.setLevel(logging.INFO)
+_pkg_log.addHandler(logging.StreamHandler())
+_pkg_log.propagate = False
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel

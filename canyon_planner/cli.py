@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import sys
 
 import click
@@ -35,6 +36,13 @@ def main(prompt: str | None, verbose: bool, max_results: int | None) -> None:
       canyon-planner "Leaving from Salt Lake City May 24-25, beginner group of 3, half day"
       canyon-planner -v "Expert canyoneers from Las Vegas, looking for a big day out"
     """
+    # Show cache/orchestrator INFO logs in verbose mode; suppress them otherwise
+    # so normal CLI runs aren't cluttered with internal diagnostics.
+    logging.basicConfig(
+        level=logging.INFO if verbose else logging.WARNING,
+        format="%(name)s: %(message)s",
+    )
+
     if not prompt:
         prompt = click.prompt("Describe your trip")
 

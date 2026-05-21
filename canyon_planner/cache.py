@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .models import CanyonRecommendation
+
+logger = logging.getLogger(__name__)
 
 _CACHE_DIR = Path.home() / ".cache" / "canyon-planner"
 CACHE_FILE = _CACHE_DIR / "canyon_specs.json"
@@ -21,16 +24,21 @@ FLASH_FLOOD_TTL_HOURS = 12 # flash flood risk assessment
 def load() -> dict[str, dict]:
     """Return cached specs that haven't expired, keyed by canyon name."""
     if not CACHE_FILE.exists():
+        logger.debug("Spec cache: no file at %s", CACHE_FILE)
         return {}
     try:
         data = json.loads(CACHE_FILE.read_text())
         cutoff = datetime.now(timezone.utc) - timedelta(days=TTL_DAYS)
-        return {
+        valid = {
             name: spec
             for name, spec in data.items()
             if datetime.fromisoformat(spec["cached_at"]) > cutoff
         }
-    except Exception:
+        expired = len(data) - len(valid)
+        logger.info("Spec cache: %d valid, %d expired (TTL %d days)", len(valid), expired, TTL_DAYS)
+        return valid
+    except Exception as exc:
+        logger.warning("Spec cache unreadable (%s) — starting empty", exc)
         return {}
 
 
@@ -45,9 +53,11 @@ def update_from_recommendations(
 ) -> dict[str, dict]:
     """Extract route specs from Claude's output and store them for future runs."""
     now = datetime.now(timezone.utc).isoformat()
+    added = 0
     for rec in recommendations:
         # Only cache if we got real data (not placeholder values)
         if rec.technical_rating and rec.technical_rating != "unknown":
+            is_new = rec.canyon not in cache
             cache[rec.canyon] = {
                 "technical_rating": rec.technical_rating,
                 "num_drops": rec.num_drops,
@@ -58,6 +68,10 @@ def update_from_recommendations(
                 "permit_required": rec.permit_required,
                 "cached_at": now,
             }
+            if is_new:
+                added += 1
+    if added:
+        logger.info("Spec cache: saved %d new entry(ies)", added)
     return cache
 
 
@@ -66,16 +80,21 @@ def update_from_recommendations(
 def load_conditions() -> dict[str, dict]:
     """Return cached conditions that haven't expired, keyed by canyon name."""
     if not CONDITIONS_CACHE_FILE.exists():
+        logger.debug("Conditions cache: no file at %s", CONDITIONS_CACHE_FILE)
         return {}
     try:
         data = json.loads(CONDITIONS_CACHE_FILE.read_text())
         cutoff = datetime.now(timezone.utc) - timedelta(hours=CONDITIONS_TTL_HOURS)
-        return {
+        valid = {
             name: entry
             for name, entry in data.items()
             if datetime.fromisoformat(entry["cached_at"]) > cutoff
         }
-    except Exception:
+        expired = len(data) - len(valid)
+        logger.info("Conditions cache: %d valid, %d expired (TTL %dh)", len(valid), expired, CONDITIONS_TTL_HOURS)
+        return valid
+    except Exception as exc:
+        logger.warning("Conditions cache unreadable (%s) — starting empty", exc)
         return {}
 
 
@@ -90,15 +109,21 @@ def update_conditions_from_recommendations(
 ) -> dict[str, dict]:
     """Extract conditions data from Claude's output. Flash flood fields are NOT stored."""
     now = datetime.now(timezone.utc).isoformat()
+    added = 0
     for rec in recommendations:
         # Only cache if conditions were actually found (not the "no reports" placeholder)
         if rec.conditions_summary and rec.conditions_summary != "No recent reports found":
+            is_new = rec.canyon not in cache
             cache[rec.canyon] = {
                 "conditions_summary": rec.conditions_summary,
                 "conditions_source": rec.conditions_source,
                 "conditions_age_days": rec.conditions_age_days,
                 "cached_at": now,
             }
+            if is_new:
+                added += 1
+    if added:
+        logger.info("Conditions cache: saved %d new entry(ies)", added)
     return cache
 
 
@@ -107,16 +132,21 @@ def update_conditions_from_recommendations(
 def load_flash_flood() -> dict[str, dict]:
     """Return cached flash flood assessments that haven't expired, keyed by canyon name."""
     if not FLASH_FLOOD_CACHE_FILE.exists():
+        logger.debug("Flash flood cache: no file at %s", FLASH_FLOOD_CACHE_FILE)
         return {}
     try:
         data = json.loads(FLASH_FLOOD_CACHE_FILE.read_text())
         cutoff = datetime.now(timezone.utc) - timedelta(hours=FLASH_FLOOD_TTL_HOURS)
-        return {
+        valid = {
             name: entry
             for name, entry in data.items()
             if datetime.fromisoformat(entry["cached_at"]) > cutoff
         }
-    except Exception:
+        expired = len(data) - len(valid)
+        logger.info("Flash flood cache: %d valid, %d expired (TTL %dh)", len(valid), expired, FLASH_FLOOD_TTL_HOURS)
+        return valid
+    except Exception as exc:
+        logger.warning("Flash flood cache unreadable (%s) — starting empty", exc)
         return {}
 
 
@@ -131,11 +161,17 @@ def update_flash_flood_from_recommendations(
 ) -> dict[str, dict]:
     """Extract per-canyon flash flood assessments from Claude's output."""
     now = datetime.now(timezone.utc).isoformat()
+    added = 0
     for rec in recommendations:
         if rec.flash_flood_risk and rec.flash_flood_risk != "unknown":
+            is_new = rec.canyon not in cache
             cache[rec.canyon] = {
                 "flash_flood_risk": rec.flash_flood_risk,
                 "flash_flood_notes": rec.flash_flood_notes,
                 "cached_at": now,
             }
+            if is_new:
+                added += 1
+    if added:
+        logger.info("Flash flood cache: saved %d new entry(ies)", added)
     return cache

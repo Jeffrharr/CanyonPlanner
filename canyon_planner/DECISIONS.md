@@ -85,6 +85,19 @@ The original design used a ceiling: "intermediate" meant beginner+intermediate c
 
 ---
 
+## Cache observability uses Python `logging`, not `verbose` prints
+
+**Decision:** Cache load stats (valid/expired entry counts), cache hits per candidate, and new entries saved after a run are always emitted via `logger.info()` in `cache.py` and `orchestrator.py`. They are not gated behind `verbose`.
+
+**Why:** The API never passes `verbose=True`, so any diagnostic gated on that flag is invisible in server output. The cache is the main performance lever — knowing whether it was used is essential for diagnosing slow requests. Python `logging` lets the caller control visibility (log level) without changing library code.
+
+**How it's wired:**
+- `cache.py` and `orchestrator.py` use `logging.getLogger(__name__)`.
+- `api.py` attaches a `StreamHandler` directly to the `canyon_planner` logger at INFO level, with `propagate=False`. uvicorn sets the root logger to WARNING, so without this, INFO records would be swallowed.
+- `cli.py` calls `logging.basicConfig(level=INFO if verbose else WARNING)` so cache logs appear under `-v` but are silent in normal CLI runs.
+
+---
+
 ## Cache is write-through after every successful run
 
 **Decision:** `spec_cache.save()`, `save_conditions()`, `save_flash_flood()` are called unconditionally after every `end_turn` result.
