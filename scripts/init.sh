@@ -35,11 +35,19 @@ fi
 echo ""
 echo "==> Checking for .env..."
 if [ ! -f .env ]; then
-  if [ -f .env.example ]; then
-    cp .env.example .env
-    echo "    Created .env from .env.example — add your ANTHROPIC_API_KEY."
+  cp .env.example .env
+
+  # Prompt for the API key rather than leaving a placeholder in place.
+  # -r prevents backslash escaping; -s hides the input (like reading a password).
+  read -rsp "    Enter your Anthropic API key: " api_key
+  echo ""
+
+  if [ -z "$api_key" ]; then
+    echo "    No key entered — edit .env manually before running the app."
   else
-    echo "    No .env found. Create one with: echo 'ANTHROPIC_API_KEY=your_key' > .env"
+    # Use sed to replace the placeholder line in-place.
+    sed -i "s|ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=${api_key}|" .env
+    echo "    API key saved to .env."
   fi
 else
   echo "    .env already exists — skipping."
