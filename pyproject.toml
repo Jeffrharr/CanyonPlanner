@@ -19,6 +19,7 @@ dependencies = [
 [project.scripts]
 canyon-planner = "canyon_planner.cli:main"
 canyon-planner-api = "canyon_planner.api:serve"
+canyon-planner-scrape = "canyon_planner.scraper:main"
 
 [build-system]
 requires = ["hatchling"]

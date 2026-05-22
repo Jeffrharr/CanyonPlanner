@@ -39,6 +39,22 @@ Run the API and the dev server at the same time for full end-to-end dev.
 Pydantic models. Any change to `models.py` (`CanyonRecommendation`, `PlannerResponse`)
 must be mirrored in `types.ts` in the same commit. See `canyon_planner/DECISIONS.md`.
 
+## Canyon Catalog Scraper
+
+`canyon-planner-scrape` crawls canyoneeringusa.com and writes a local canyon catalog:
+
+```bash
+canyon-planner-scrape          # scrape and save (~3 min; geocoding is the bottleneck)
+canyon-planner-scrape -v       # verbose per-canyon output
+canyon-planner-scrape --dry-run  # parse and log without writing
+```
+
+Outputs:
+- `~/.cache/canyon-planner/canyon_catalog.json` — loaded by `canyons.py` at startup, expanding the candidate pool from 21 hardcoded entries to 77+
+- `~/.cache/canyon-planner/canyon_specs.json` — spec cache pre-warmed from scraped data
+
+Run once after setup, then periodically (cron/celery) to pick up new canyons. Safe to re-run — idempotent.
+
 ## Tests
 
 ```bash

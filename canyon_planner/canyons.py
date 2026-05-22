@@ -1,9 +1,18 @@
 from __future__ import annotations
 
+import json
+import logging
 import random
 from dataclasses import dataclass
+from pathlib import Path
 
 from .models import ExperienceLevel
+
+logger = logging.getLogger(__name__)
+
+# Path where canyon-planner-scrape writes the scraped catalog.
+# Loaded at import time; if absent the hardcoded _BUILTIN_CANYONS list is used.
+_CATALOG_FILE = Path.home() / ".cache" / "canyon-planner" / "canyon_catalog.json"
 
 
 @dataclass
@@ -19,7 +28,7 @@ class CanyonSpec:
     watershed_regions: list[str]
 
 
-CANYONS: list[CanyonSpec] = [
+_BUILTIN_CANYONS: list[CanyonSpec] = [
     CanyonSpec(
         name="Little Wild Horse",
         region="San Rafael Swell",
@@ -296,6 +305,71 @@ CANYONS: list[CanyonSpec] = [
         watershed_regions=["San Rafael River", "Eastern Utah"],
     ),
 ]
+
+
+def _load_catalog() -> list[CanyonSpec]:
+    """
+    Load the scraped canyon catalog from JSON (written by canyon-planner-scrape).
+
+    Returns an empty list if the catalog file doesn't exist yet or is unreadable,
+    so the caller falls back to _BUILTIN_CANYONS without raising.
+    Entries with missing coordinates are skipped because drive-time calculations
+    require valid lat/lon values.
+    """
+    if not _CATALOG_FILE.exists():
+        logger.debug("Canyon catalog not found at %s — using builtin list", _CATALOG_FILE)
+        return []
+    try:
+        data = json.loads(_CATALOG_FILE.read_text())
+        canyons = []
+        for e in data.get("canyons", []):
+            lat = e.get("trailhead_lat")
+            lon = e.get("trailhead_lon")
+            if lat is None or lon is None:
+                continue
+            canyons.append(CanyonSpec(
+                name=e["name"],
+                region=e["region"],
+                trailhead_lat=float(lat),
+                trailhead_lon=float(lon),
+                experience_level=e["experience_level"],
+                typical_duration_hours=float(e["typical_duration_hours"]),
+                search_terms=e.get("search_terms", [e["name"] + " canyoneeringusa.com"]),
+                watershed_regions=e.get("watershed_regions", [e["region"]]),
+            ))
+        logger.info("Canyon catalog: loaded %d entries from %s", len(canyons), _CATALOG_FILE)
+        return canyons
+    except Exception as exc:
+        logger.warning("Canyon catalog unreadable (%s) — using builtin list", exc)
+        return []
+
+
+def _build_canyon_list() -> list[CanyonSpec]:
+    """
+    Merge the scraped catalog with the builtin list.
+
+    Scraped entries take priority (they have richer, site-sourced data).
+    Builtin entries whose names don't appear in the catalog are appended as
+    fallback — this keeps Swell canyons (PDF-only on the site, not scraped)
+    in the candidate pool.
+    """
+    catalog = _load_catalog()
+    if not catalog:
+        return list(_BUILTIN_CANYONS)
+    scraped_names = {c.name for c in catalog}
+    fallbacks = [c for c in _BUILTIN_CANYONS if c.name not in scraped_names]
+    if fallbacks:
+        logger.debug(
+            "Canyon list: %d scraped + %d builtin fallbacks (%s)",
+            len(catalog), len(fallbacks),
+            ", ".join(c.name for c in fallbacks),
+        )
+    return catalog + fallbacks
+
+
+# Module-level canyon list — used by filter_canyons() and the orchestrator.
+# Built once at import time from the scraped catalog (if available) plus builtins.
+CANYONS: list[CanyonSpec] = _build_canyon_list()
 
 
 def filter_canyons(

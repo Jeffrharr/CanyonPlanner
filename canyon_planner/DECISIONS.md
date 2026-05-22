@@ -85,6 +85,22 @@ The original design used a ceiling: "intermediate" meant beginner+intermediate c
 
 ---
 
+## Canyon catalog is scraped, not hardcoded
+
+**Decision:** `canyon-planner-scrape` crawls canyoneeringusa.com Utah region pages and writes a JSON catalog to `~/.cache/canyon-planner/canyon_catalog.json`. `canyons.py` loads it at import time, expanding the candidate pool from 21 hardcoded entries to 77+ (58 scraped + 19 builtin fallbacks for PDF-only regions like the Swell).
+
+**Why a separate job?** The site has ~58 HTML pages. Fetching all of them at planning time would be too slow. A periodic job builds the catalog locally; the planning loop reads it instantly.
+
+**Concurrency model:** Page fetches run concurrently (`ThreadPoolExecutor`, 5 workers). Geocoding is serial after all pages are fetched to respect Nominatim's 1-request/second rate limit.
+
+**Idempotent:** Re-running updates existing entries by name. Entries for PDF-only canyons (Swell region) are not scraped and are preserved from the hardcoded `_BUILTIN_CANYONS` list as fallback.
+
+**Scheduling:** Register as a cron job or Celery beat task: `canyon-planner-scrape` (no flags) for a silent run, or `canyon-planner-scrape -v` for verbose output.
+
+**ACA rating → ExperienceLevel mapping:** ACA tech level 1–2 → `beginner`, 3 → `intermediate`, 4–5 → `expert`. The field is labelled `RATING` on some region pages and `RATINGS` on others — both are handled.
+
+---
+
 ## Cache observability uses Python `logging`, not `verbose` prints
 
 **Decision:** Cache load stats (valid/expired entry counts), cache hits per candidate, and new entries saved after a run are always emitted via `logger.info()` in `cache.py` and `orchestrator.py`. They are not gated behind `verbose`.
