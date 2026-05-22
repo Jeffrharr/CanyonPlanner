@@ -102,25 +102,25 @@ function CanyonCard({ rec }: CanyonCardProps) {
 
       {/* Beta links — external research sources */}
       {(rec.canyoneeringusa_url || rec.roadtripwithryan_url || rec.ropewiki_url) && (
-        <div className="mt-2 flex flex-wrap gap-2 text-xs">
-          {rec.canyoneeringusa_url && (
-            <a href={rec.canyoneeringusa_url} target="_blank" rel="noreferrer"
-               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
-              CanyoneeringUSA
-            </a>
-          )}
-          {rec.roadtripwithryan_url && (
-            <a href={rec.roadtripwithryan_url} target="_blank" rel="noreferrer"
-               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
-              RoadTrip Ryan
-            </a>
-          )}
-          {rec.ropewiki_url && (
-            <a href={rec.ropewiki_url} target="_blank" rel="noreferrer"
-               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
-              Ropewiki
-            </a>
-          )}
+        <div className="mt-2 text-xs text-slate-500">
+          <span className="font-medium">Beta: </span>
+          {[
+            rec.canyoneeringusa_url && { label: 'CanyoneeringUSA', url: rec.canyoneeringusa_url },
+            rec.roadtripwithryan_url && { label: 'RoadTrip Ryan', url: rec.roadtripwithryan_url },
+            rec.ropewiki_url        && { label: 'Ropewiki',       url: rec.ropewiki_url },
+          ].filter(Boolean).map((link, i, arr) => (
+            <span key={(link as {label: string; url: string}).url}>
+              <a
+                href={(link as {label: string; url: string}).url}
+                target="_blank"
+                rel="noreferrer"
+                className="text-blue-500 hover:underline"
+              >
+                {(link as {label: string; url: string}).label}
+              </a>
+              {i < arr.length - 1 && <span className="mx-1 text-slate-300">·</span>}
+            </span>
+          ))}
         </div>
       )}
 
