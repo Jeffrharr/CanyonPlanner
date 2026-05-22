@@ -100,6 +100,30 @@ function CanyonCard({ rec }: CanyonCardProps) {
         }
       </div>
 
+      {/* Beta links — external research sources */}
+      {(rec.canyoneeringusa_url || rec.roadtripwithryan_url || rec.ropewiki_url) && (
+        <div className="mt-2 flex flex-wrap gap-2 text-xs">
+          {rec.canyoneeringusa_url && (
+            <a href={rec.canyoneeringusa_url} target="_blank" rel="noreferrer"
+               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
+              CanyoneeringUSA
+            </a>
+          )}
+          {rec.roadtripwithryan_url && (
+            <a href={rec.roadtripwithryan_url} target="_blank" rel="noreferrer"
+               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
+              RoadTrip Ryan
+            </a>
+          )}
+          {rec.ropewiki_url && (
+            <a href={rec.ropewiki_url} target="_blank" rel="noreferrer"
+               className="px-2 py-1 rounded bg-slate-100 text-slate-600 hover:bg-slate-200 hover:text-slate-800">
+              Ropewiki
+            </a>
+          )}
+        </div>
+      )}
+
       {/* Caveats */}
       {rec.caveats.length > 0 && (
         <ul className="mt-2 space-y-1">

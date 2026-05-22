@@ -26,8 +26,12 @@ Search or fetch canyoneeringusa.com for each canyon. Extract:
 - Permit requirements and max group size
 - Danger rating if noted: R = serious injury/death possible from mistakes; X = fatal mistakes likely
 - A 1–2 sentence description of what makes this canyon interesting
+- **Record the exact URL you fetched as `canyoneeringusa_url` in your JSON output.**
 
 Effective search: `[canyon name] canyoneeringusa.com` then fetch the result URL.
+
+If a ropewiki.com page surfaces during your research (in search results or linked from another page),
+record its URL as `ropewiki_url`. Do not make a dedicated search for it — `null` is fine if not found.
 
 ### Phase 2 — Conditions (from roadtripwithryan.com and web)
 Search roadtripwithryan.com and the wider web for trip reports from the **last 90 days**
@@ -38,6 +42,8 @@ Search roadtripwithryan.com and the wider web for trip reports from the **last 9
 - Any hazard flags (high water, rockfall, dangerous fixed lines)
 
 Record the report date — conditions_age_days matters for safety.
+**Record the exact URL of the roadtripwithryan.com page you fetched as `roadtripwithryan_url`.
+Use `null` if the conditions source was not roadtripwithryan.com.**
 
 ### Phase 3 — Flash Flood Outlook
 Check the NWS flash flood outlook for the user's target dates and upstream watersheds.
@@ -73,7 +79,10 @@ After completing ALL research, output a single JSON code block (no other text af
       "conditions_source": "RoadTrip Ryan, May 15 2026",
       "conditions_age_days": 9,
       "recommended": true,
-      "caveats": []
+      "caveats": [],
+      "canyoneeringusa_url": "https://canyoneeringusa.com/utah/san-rafael-swell/little-wild-horse/",
+      "roadtripwithryan_url": "https://www.roadtripwithryan.com/go-do-this/p/little-wild-horse",
+      "ropewiki_url": null
     }
   ],
   "flash_flood_outlook_url": "https://www.weather.gov/slc/ffoutlook"
@@ -144,11 +153,14 @@ def build_user_message(
         if spec:
             drops = f"{spec['num_drops']} rappels, max {spec['max_rappel_ft']}ft" if spec["num_drops"] else "no rappels"
             danger = f", **{spec['danger_rating']}-RATED**" if spec.get("danger_rating") else ""
+            cu_url = spec.get("canyoneeringusa_url") or "null"
+            rw_url = spec.get("ropewiki_url") or "null"
             spec_block = (
                 f"  ✓ **CACHED SPECS — skip Phase 1:**\n"
                 f"    Rating: {spec['technical_rating']}{danger}  |  {drops}  |  "
                 f"Pothole: {spec['pothole']}  |  Permit: {spec['permit_required']}\n"
-                f"    Description: {spec['description']}"
+                f"    Description: {spec['description']}\n"
+                f"    canyoneeringusa_url: {cu_url}  |  ropewiki_url: {rw_url}"
             )
         else:
             spec_block = f"  → No cached specs. Run Phase 1 (canyoneeringusa.com lookup).\n  Search hint: {c.search_terms[0]}"
@@ -156,10 +168,12 @@ def build_user_message(
         cond = cached_conditions.get(c.name)
         if cond:
             age_str = f"{cond['conditions_age_days']}d ago" if cond["conditions_age_days"] is not None else "age unknown"
+            rtr_url = cond.get("roadtripwithryan_url") or "null"
             cond_block = (
                 f"  ✓ **CACHED CONDITIONS — skip Phase 2:**\n"
                 f"    Summary: {cond['conditions_summary']}\n"
-                f"    Source: {cond['conditions_source']} ({age_str})"
+                f"    Source: {cond['conditions_source']} ({age_str})\n"
+                f"    roadtripwithryan_url: {rtr_url}"
             )
         else:
             cond_block = "  → No cached conditions. Run Phase 2 (roadtripwithryan.com + web search)."

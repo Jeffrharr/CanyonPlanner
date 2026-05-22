@@ -66,6 +66,8 @@ def update_from_recommendations(
                 "description": rec.description,
                 "pothole": rec.pothole,
                 "permit_required": rec.permit_required,
+                "canyoneeringusa_url": rec.canyoneeringusa_url,
+                "ropewiki_url": rec.ropewiki_url,
                 "cached_at": now,
             }
             if is_new:
@@ -118,6 +120,7 @@ def update_conditions_from_recommendations(
                 "conditions_summary": rec.conditions_summary,
                 "conditions_source": rec.conditions_source,
                 "conditions_age_days": rec.conditions_age_days,
+                "roadtripwithryan_url": rec.roadtripwithryan_url,
                 "cached_at": now,
             }
             if is_new:

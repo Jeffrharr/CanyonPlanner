@@ -47,6 +47,9 @@ class CanyonRecommendation(BaseModel):
     conditions_age_days: Optional[int]
     recommended: bool
     caveats: list[str]
+    canyoneeringusa_url: Optional[str] = None
+    roadtripwithryan_url: Optional[str] = None
+    ropewiki_url: Optional[str] = None
 
 
 class PlannerResponse(BaseModel):
