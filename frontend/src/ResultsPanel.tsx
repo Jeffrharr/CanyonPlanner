@@ -71,7 +71,7 @@ function CanyonCard({ rec }: CanyonCardProps) {
 
       {/* Stats row — a grid of quick-read facts */}
       <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
-        <Stat label="Drive"       value={`${rec.drive_time_hours}hr`} />
+        <Stat label="Drive"       value={rec.drive_time_hours != null ? `${rec.drive_time_hours}hr` : 'unknown'} />
         <Stat label="Duration"    value={`~${rec.duration_hours}hr`} />
         <Stat label="Rating"      value={rec.technical_rating} />
         <Stat label="Rappels"     value={rec.num_drops === 0

@@ -31,7 +31,7 @@ class CanyonRecommendation(BaseModel):
     canyon: str
     region: str
     description: str
-    drive_time_hours: float
+    drive_time_hours: Optional[float]
     duration_hours: float
     technical_rating: str  # free-form ACA format, e.g. "2B", "3C IV" — not a fixed set
     num_drops: int

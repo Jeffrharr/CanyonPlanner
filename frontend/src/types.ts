@@ -18,7 +18,7 @@ export interface CanyonRecommendation {
   canyon: string
   region: string
   description: string
-  drive_time_hours: number
+  drive_time_hours: number | null
   duration_hours: number
   technical_rating: string
   num_drops: number

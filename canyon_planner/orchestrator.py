@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-4-5-20251001"
 PARSE_MODEL = "claude-haiku-4-5-20251001"
-MAX_ITERATIONS = 30
+MAX_ITERATIONS = 60
 MAX_DRIVE_HOURS = 8.0
 
 TOOL_DEFS = [
@@ -93,6 +93,16 @@ def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
             if not any("stale" in c.lower() for c in caveats):
                 caveats.append("Conditions data age could not be verified — treat as stale")
             r["caveats"] = caveats
+        # Normalize danger_rating: Claude sometimes emits "R-" or "X-rated" instead of "R"/"X"
+        dr = r.get("danger_rating")
+        if isinstance(dr, str):
+            dr = dr.strip().upper()
+            if dr.startswith("R"):
+                r["danger_rating"] = "R"
+            elif dr.startswith("X"):
+                r["danger_rating"] = "X"
+            else:
+                r["danger_rating"] = None
         recs.append(CanyonRecommendation(**r))
 
     recommendations = recs
