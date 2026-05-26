@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from .canyons import CanyonSpec
+from .catalog import CanyonSpec
 from .models import UserConstraints
 
 SYSTEM_PROMPT = """\

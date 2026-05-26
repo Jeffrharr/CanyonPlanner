@@ -1,8 +1,13 @@
 """
-Tests for canyon candidate filtering and randomization (canyons.py).
+Tests for canyon candidate filtering and randomization (catalog.py).
 
 Covers: experience allowlist filtering, duration pre-filter, drive time
 exclusion, max_candidates cap, and the random shuffle producing variety.
+
+These tests load the real scraped catalog from disk at import time; if
+canyon-planner-scrape has not been run, the import in catalog.py will raise
+CatalogMissingError and the tests will fail to collect — that's intentional,
+since the planner cannot operate without a catalog.
 """
 from __future__ import annotations
 
@@ -10,7 +15,7 @@ import random
 
 import pytest
 
-from canyon_planner.canyons import CANYONS, filter_canyons
+from canyon_planner.catalog import CANYONS, filter_canyons
 
 
 # ---------------------------------------------------------------------------
@@ -58,22 +63,15 @@ def test_all_levels():
 
 def test_duration_filter_excludes_long_canyons():
     """Canyons with typical_duration_hours > max_duration * 1.5 are excluded."""
-    # max_duration=4 → cutoff at 6hr; Death Hollow is 11hr and should be excluded
     results = filter_canyons(4.0, ["expert"])
     assert all(c.typical_duration_hours <= 4.0 * 1.5 for c in results)
 
 
 def test_duration_filter_generous_multiplier():
-    """A canyon at exactly 1.5× max_duration passes (boundary is exclusive)."""
-    # Find the longest canyon that would sit right at the boundary
+    """A canyon at exactly 1.5× max_duration passes (boundary is inclusive)."""
     max_dur = 4.0
     boundary = max_dur * 1.5  # 6.0
-    eligible = [c for c in CANYONS if c.typical_duration_hours <= boundary]
     results = filter_canyons(max_dur, ["beginner", "intermediate", "expert"])
-    result_names = {c.name for c in results}
-    for canyon in eligible:
-        # All eligible canyons should be in the candidate pool (before max_candidates cap)
-        pass  # just checking the filter doesn't over-exclude
     assert all(c.typical_duration_hours <= boundary for c in results)
 
 
@@ -83,7 +81,6 @@ def test_duration_filter_generous_multiplier():
 
 def test_drive_time_excludes_known_distant_canyons():
     """Canyons with known drive times exceeding max_drive_hours are excluded."""
-    # Set a very short drive limit and provide an artificially high drive time
     drive_times = {c.name: 10.0 for c in CANYONS}  # everyone is 10hr away
     results = filter_canyons(
         99.0, ["beginner", "intermediate", "expert"],
@@ -95,7 +92,6 @@ def test_drive_time_excludes_known_distant_canyons():
 
 def test_drive_time_unknown_is_not_excluded():
     """Canyons missing from drive_times dict are NOT excluded (fail open)."""
-    # Only provide drive time for one canyon; others should still appear
     one_canyon = CANYONS[0].name
     drive_times = {one_canyon: 1.0}
     results = filter_canyons(
@@ -103,7 +99,6 @@ def test_drive_time_unknown_is_not_excluded():
         drive_times=drive_times,
         max_drive_hours=8.0,
     )
-    # Should contain more than just the one canyon with a known drive time
     assert len(results) > 1
 
 
@@ -137,9 +132,7 @@ def test_max_candidates_default_is_8():
 
 def test_returns_all_when_fewer_than_max():
     """When fewer canyons pass filters than max_candidates, return all of them."""
-    # Expert only, short duration — very few canyons qualify
     results = filter_canyons(3.0, ["expert"], max_candidates=10)
-    # Should return whatever qualifies without padding
     assert all(c.experience_level == "expert" for c in results)
     assert len(results) <= 10
 

@@ -15,7 +15,7 @@ import pytest
 from canyon_planner.orchestrator import _parse_response
 from canyon_planner.prompts import build_user_message
 from canyon_planner.models import UserConstraints
-from canyon_planner.canyons import filter_canyons
+from canyon_planner.catalog import filter_canyons
 
 
 # ---------------------------------------------------------------------------

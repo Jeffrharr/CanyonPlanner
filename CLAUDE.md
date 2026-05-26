@@ -50,7 +50,7 @@ canyon-planner-scrape --dry-run  # parse and log without writing
 ```
 
 Outputs:
-- `~/.cache/canyon-planner/canyon_catalog.json` — loaded by `canyons.py` at startup, expanding the candidate pool from 21 hardcoded entries to 77+
+- `~/.cache/canyon-planner/canyon_catalog.json` — loaded by `catalog.py` at startup. **This is the sole source of canyons** — there is no hardcoded fallback. The planner cannot run until the scraper has been executed at least once.
 - `~/.cache/canyon-planner/canyon_specs.json` — spec cache pre-warmed from scraped data
 
 Run once after setup, then periodically (cron/celery) to pick up new canyons. Safe to re-run — idempotent.
@@ -61,10 +61,13 @@ Run once after setup, then periodically (cron/celery) to pick up new canyons. Sa
 uv run pytest tests/ -v
 ```
 
-Tests cover: candidate filtering (`test_canyons.py`), Literal type enforcement
+Tests cover: candidate filtering (`test_catalog.py`), Literal type enforcement
 (`test_models.py`), all three caches with TTL expiry (`test_cache.py`), and
 response parsing + prompt construction (`test_orchestrator.py`). No real API
 calls are made — the orchestrator tests stub the Anthropic `Message` type.
+
+`test_catalog.py` loads the real scraped catalog from disk, so it requires
+`canyon-planner-scrape` to have been run at least once.
 
 ## Architecture
 
@@ -77,10 +80,12 @@ orchestrator.py     Two-phase driver:
                          NWS alerts, then Claude researches candidates until it has
                          max_results recommended canyons and emits JSON
 models.py           Pydantic models: UserConstraints, CanyonRecommendation, PlannerResponse
-canyons.py          Static canyon catalog + filter_canyons() pre-filter
+catalog.py          Canyon catalog loader (reads scraped JSON) + filter_canyons() pre-filter.
+                    Raises CatalogMissingError if the scraper has not been run.
 prompts.py          SYSTEM_PROMPT (static, cached) + build_user_message() (dynamic)
 tools.py            web_search, web_fetch, geocode, get_drive_time_hours, get_nws_flash_flood_alerts
 cache.py            File-based JSON caches for specs, conditions, and flash flood assessments
+scraper.py          canyon-planner-scrape — builds the canyon catalog from canyoneeringusa.com
 formatter.py        Rich terminal output
 ```
 

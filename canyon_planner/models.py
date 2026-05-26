@@ -5,7 +5,7 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
-# Shared type aliases — imported by canyons.py and used throughout the package.
+# Shared type aliases — imported by catalog.py and used throughout the package.
 # Using Literal instead of plain str gives static type checking and self-documents
 # the full set of valid values without requiring a separate enum or comment.
 ExperienceLevel = Literal["beginner", "intermediate", "expert"]

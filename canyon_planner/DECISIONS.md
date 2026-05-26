@@ -85,15 +85,17 @@ The original design used a ceiling: "intermediate" meant beginner+intermediate c
 
 ---
 
-## Canyon catalog is scraped, not hardcoded
+## Canyon catalog is scraped — no hardcoded fallback
 
-**Decision:** `canyon-planner-scrape` crawls canyoneeringusa.com Utah region pages and writes a JSON catalog to `~/.cache/canyon-planner/canyon_catalog.json`. `canyons.py` loads it at import time, expanding the candidate pool from 21 hardcoded entries to 77+ (58 scraped + 19 builtin fallbacks for PDF-only regions like the Swell).
+**Decision:** `canyon-planner-scrape` crawls canyoneeringusa.com Utah region pages and writes a JSON catalog to `~/.cache/canyon-planner/canyon_catalog.json`. `catalog.py` loads it at import time. There is no hardcoded fallback list — if the catalog file is missing or unreadable, `catalog.py` raises `CatalogMissingError` with a message telling the user to run `canyon-planner-scrape`.
 
 **Why a separate job?** The site has ~58 HTML pages. Fetching all of them at planning time would be too slow. A periodic job builds the catalog locally; the planning loop reads it instantly.
 
+**Why no built-in fallback?** Earlier versions kept a hardcoded `_BUILTIN_CANYONS` list in `canyons.py` (alongside scraped data) for Swell canyons that are PDF-only on the site. Maintaining two sources of truth led to drift: the hardcoded list went stale, duplicated names across sources, and silently substituted into runs after a failed scrape — masking the real problem. Removing it makes the failure mode explicit: missing catalog → loud error pointing to the scrape command.
+
 **Concurrency model:** Page fetches run concurrently (`ThreadPoolExecutor`, 5 workers). Geocoding is serial after all pages are fetched to respect Nominatim's 1-request/second rate limit.
 
-**Idempotent:** Re-running updates existing entries by name. Entries for PDF-only canyons (Swell region) are not scraped and are preserved from the hardcoded `_BUILTIN_CANYONS` list as fallback.
+**Idempotent:** Re-running updates existing entries by name. PDF-only Swell canyons are simply absent from the catalog until a Swell-specific source is added.
 
 **Scheduling:** Register as a cron job or Celery beat task: `canyon-planner-scrape` (no flags) for a silent run, or `canyon-planner-scrape -v` for verbose output.
 

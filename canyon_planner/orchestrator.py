@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import anthropic
 
 from . import cache as spec_cache
-from .canyons import filter_canyons
+from .catalog import filter_canyons
 from .models import CanyonRecommendation, PlannerResponse, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
 from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search

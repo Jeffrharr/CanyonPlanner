@@ -2,7 +2,7 @@
 scraper.py — Canyon catalog scraper for canyoneeringusa.com.
 
 Crawls Utah region pages, extracts metadata for each canyon, and writes:
-  - ~/.cache/canyon-planner/canyon_catalog.json — CanyonSpec stubs loaded by canyons.py
+  - ~/.cache/canyon-planner/canyon_catalog.json — CanyonSpec stubs loaded by catalog.py
   - ~/.cache/canyon-planner/canyon_specs.json   — merged route detail cache
 
 Run manually or schedule with cron/celery:
@@ -12,8 +12,9 @@ Run manually or schedule with cron/celery:
 
 Why a separate job rather than on-demand fetching?
 The site has ~64 pages. Fetching all of them at planning time would be unacceptably
-slow. Instead, this job builds a local catalog that filter_canyons() reads at startup,
-expanding the candidate pool from 21 hardcoded entries to 60+. The spec cache
+slow. Instead, this job builds a local catalog that filter_canyons() reads at startup.
+The catalog is the sole source of canyons — there is no hardcoded fallback, so this
+job must be run at least once before the planner can operate. The spec cache
 pre-warming means Phase 1 of the planning loop is skipped for any previously scraped
 canyon, dramatically reducing planning latency on repeat queries.
 """
@@ -52,8 +53,8 @@ _GEOCODE_DELAY = 1.1
 
 # Regions available as HTML pages on canyoneeringusa.com.
 # Format: {url_slug: display_name}
-# The Swell region is PDF-only on the site; its canyons are covered by the
-# hardcoded _BUILTIN_CANYONS fallback in canyons.py.
+# The Swell region is PDF-only on the site and therefore not scraped — those
+# canyons are simply absent from the catalog until a Swell-specific source is added.
 _REGION_SLUGS: dict[str, str] = {
     "zion/technical": "Zion",
     "escalante": "Escalante",
