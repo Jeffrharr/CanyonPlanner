@@ -203,6 +203,22 @@ This keeps re-runs clean without requiring diff logic on the catalog.
 
 ---
 
+## Dual-source catalog: CanyoneeringUSA (primary) + Road Trip Ryan (additive)
+
+**Decision:** `canyon-planner-scrape-rtr` enriches the catalog from roadtripryan.com but never overwrites CanyoneeringUSA data. The merge rule is: if a canyon already exists in the catalog (matched by fuzzy name normalization), RTR data updates the spec cache only — `rtr_url`, description (if blank), flash flood text, and water notes. Catalog fields (coordinates, ACA rating, `experience_level`) are left unchanged. For unmatched canyons, a full new catalog entry is created from RTR data.
+
+**Why additive, not authoritative?** CanyoneeringUSA has structured, consistent fields across all canyons (ACA ratings, precise drop counts, geocoded coordinates). RTR's strength is prose — richer descriptions, flash flood risk callouts, water condition notes, and coverage of San Rafael Swell (PDF-only on CanyoneeringUSA). Neither source is strictly superior; using both gives denser coverage without duplicating entries.
+
+**Why fuzzy name matching?** Canyon names are inconsistently formatted across sources ("Keyhole Canyon" vs. "Keyhole"). Exact match rejects too many real duplicates; substring containment after normalizing (lowercase, strip possessives, strip trailing "canyon", strip leading "the") catches the common variants without false positives.
+
+**Experience inference for RTR-only entries:** Three-signal cascade — (1) ACA rating in `RATING` field → `_aca_to_experience()`, (2) `<a class="modern-tag">` page tags, (3) prose keywords in the description ("beginner canyon", "expert only", etc.). Defaults to `"intermediate"` when all three signals are absent.
+
+**Technical canyon filter:** Only pages with `RATING` matching `[1-5][ABC]` (ACA format) are included. Hikes, backpacks, and scrambles either have no `RATING` or a non-ACA value and are skipped.
+
+**Run order:** `canyon-planner-scrape` → `canyon-planner-scrape-rtr` → `canyon-planner-embed` → `canyon-planner`
+
+---
+
 ## `low_confidence` is computed by Python, not produced by the LLM
 
 **Decision:** `EvalResult.low_confidence` is set by a Pydantic `model_validator` from the four integer scores, not requested from the LLM.

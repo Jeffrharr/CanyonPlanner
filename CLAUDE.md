@@ -67,6 +67,30 @@ Outputs:
 
 Run once after setup, then periodically (cron/celery) to pick up new canyons. Safe to re-run — idempotent.
 
+## Road Trip Ryan Scraper
+
+`canyon-planner-scrape-rtr` enriches the catalog with data from roadtripryan.com:
+
+```bash
+canyon-planner-scrape-rtr          # enrich catalog + add new canyons
+canyon-planner-scrape-rtr -v       # verbose per-canyon output
+canyon-planner-scrape-rtr --dry-run  # parse and log without writing
+canyon-planner-scrape-rtr --region moab --region capitol-reef  # add extra regions
+```
+
+Default regions: zion, escalante, cedar-mesa, north-wash, robbers-roost, san-rafael-swell.
+
+For existing canyons (matched by fuzzy name): enriches the spec cache with `rtr_url`,
+description (if missing), flash flood text, and water condition notes. **Never overwrites
+CanyoneeringUSA catalog fields** — coordinates, ACA rating, and experience_level from
+CanyoneeringUSA always take precedence.
+
+For new canyons (not in the CanyoneeringUSA catalog): adds full entries with RTR-sourced
+data including experience-level inference from ACA rating, page tags, and prose keywords.
+Especially useful for San Rafael Swell, which is PDF-only on CanyoneeringUSA.
+
+Run after `canyon-planner-scrape`. Safe to re-run — idempotent.
+
 ## Canyon Vector Index
 
 `canyon-planner-embed` builds a local chromadb vector index for semantic candidate retrieval:
@@ -78,7 +102,7 @@ canyon-planner-embed -v       # verbose output
 
 Outputs: `~/.cache/canyon-planner/canyon_vectors/` — chromadb collection used by `hybrid_filter_canyons()` in `catalog.py`.
 
-**Run order:** `canyon-planner-scrape` → `canyon-planner-embed` → `canyon-planner`
+**Run order:** `canyon-planner-scrape` → `canyon-planner-scrape-rtr` → `canyon-planner-embed` → `canyon-planner`
 
 The planner falls back to hard-filter-only mode (`filter_canyons`) if the vector index is absent. Embedding backend is auto-selected: CUDA sentence-transformers when available, fastembed (ONNX) otherwise.
 
@@ -122,6 +146,8 @@ prompts.py          SYSTEM_PROMPT (static, cached) + build_user_message() (dynam
 tools.py            web_search, web_fetch, geocode, get_drive_time_hours, get_nws_flash_flood_alerts
 cache.py            File-based JSON caches for specs, conditions, and flash flood assessments
 scraper.py          canyon-planner-scrape — builds the canyon catalog from canyoneeringusa.com
+rtr_scraper.py      canyon-planner-scrape-rtr — enriches catalog from roadtripryan.com;
+                    adds San Rafael Swell + other canyons absent from CanyoneeringUSA
 formatter.py        Rich terminal output
 ```
 

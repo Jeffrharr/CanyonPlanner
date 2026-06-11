@@ -14,7 +14,8 @@
  * that here since ResultsPanel is purely display.
  */
 
-import type { CanyonRecommendation, PlannerResponse } from './types'
+import { useState } from 'react'
+import type { CanyonRecommendation, EvalResult, PlannerResponse } from './types'
 
 // ---------------------------------------------------------------------------
 // Props types
@@ -28,6 +29,60 @@ interface ResultsPanelProps {
 
 interface CanyonCardProps {
   rec: CanyonRecommendation
+}
+
+// ---------------------------------------------------------------------------
+// EvalScores — collapsible quality score section shown at the bottom of each card
+// ---------------------------------------------------------------------------
+
+function EvalScores({ eval: e }: { eval: EvalResult }) {
+  const [open, setOpen] = useState(false)
+
+  // Color each score cell: green ≥ 8, yellow 5–7, red ≤ 4 (matching the low_confidence threshold)
+  const cellColor = (score: number) =>
+    score >= 8 ? 'text-green-700 bg-green-50 border-green-200' :
+    score >= 5 ? 'text-yellow-700 bg-yellow-50 border-yellow-200' :
+                 'text-red-700 bg-red-50 border-red-200'
+
+  const dims = [
+    { label: 'Constraints', score: e.constraint_adherence },
+    { label: 'Grounding',   score: e.conditions_grounding },
+    { label: 'Recency',     score: e.recency },
+    { label: 'Coherence',   score: e.recommendation_coherence },
+  ]
+
+  return (
+    <div className="mt-3 border-t border-slate-100 pt-2">
+      <button
+        onClick={() => setOpen(o => !o)}
+        className={`flex items-center gap-1 text-xs ${
+          e.low_confidence
+            ? 'text-amber-600 hover:text-amber-800'
+            : 'text-slate-400 hover:text-slate-600'
+        }`}
+      >
+        {e.low_confidence && <span>⚠</span>}
+        Quality scores
+        <span className="text-[10px]">{open ? '▲' : '▼'}</span>
+      </button>
+
+      {open && (
+        <div className="mt-2 space-y-2">
+          <div className="grid grid-cols-4 gap-1.5">
+            {dims.map(({ label, score }) => (
+              <div key={label} className={`rounded border px-2 py-1.5 text-center ${cellColor(score)}`}>
+                <div className="text-sm font-semibold">{score}/10</div>
+                <div className="text-[10px] leading-tight">{label}</div>
+              </div>
+            ))}
+          </div>
+          {e.notes && (
+            <p className="text-xs text-slate-500 italic">{e.notes}</p>
+          )}
+        </div>
+      )}
+    </div>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -127,10 +182,6 @@ function CanyonCard({ rec }: CanyonCardProps) {
       {/* Caveats */}
       {rec.caveats.length > 0 && (
         <ul className="mt-2 space-y-1">
-          {/* .map() transforms an array into JSX elements — like a list comprehension.
-              The `key` prop is required when rendering lists; React uses it to track
-              which items changed. Use something stable and unique — index is a
-              last resort when there's no better identifier. */}
           {rec.caveats.map((caveat, i) => (
             <li key={i} className="text-xs text-amber-700 bg-amber-50 px-3 py-1 rounded">
               ⚠ {caveat}
@@ -138,6 +189,9 @@ function CanyonCard({ rec }: CanyonCardProps) {
           ))}
         </ul>
       )}
+
+      {/* Quality scores — collapsed by default; amber toggle when low_confidence */}
+      {rec.eval && <EvalScores eval={rec.eval} />}
     </div>
   )
 }
