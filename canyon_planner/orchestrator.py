@@ -10,7 +10,7 @@ from langsmith import traceable
 from langsmith.wrappers import wrap_anthropic
 
 from . import cache as spec_cache
-from .catalog import filter_canyons, hybrid_filter_canyons
+from .catalog import filter_canyons, hybrid_filter_canyons, search_catalog
 from .evaluator import evaluate_response
 from .models import CanyonRecommendation, PlannerResponse, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
@@ -57,6 +57,27 @@ TOOL_DEFS = [
             },
             "required": ["url"],
         },
+    },
+    {
+        "name": "search_catalog",
+        "description": (
+            "Search the local canyon catalog by name or natural language query. "
+            "Returns spec data (rating, rappels, pothole, permit), cached conditions, "
+            "flash flood risk, and drive time for each match. "
+            "Use this when the user asks about a specific canyon by name, or to discover "
+            "canyons beyond the initial candidates list. Cached data may allow you to answer "
+            "without any web_search or web_fetch calls."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Canyon name, region, or natural language description (e.g. 'Leprechaun Canyon', 'technical slot Zion')",
+                },
+            },
+            "required": ["query"],
+        },
         # Cache the tool definitions along with the system prompt
         "cache_control": {"type": "ephemeral"},
     },
@@ -69,12 +90,37 @@ def _make_client() -> anthropic.Anthropic:
     return wrap_anthropic(anthropic.Anthropic())
 
 
-def _execute_tool(name: str, inputs: dict) -> str:
-    if name == "web_search":
-        return web_search(inputs["query"], inputs.get("max_results", 5))
-    if name == "web_fetch":
-        return web_fetch(inputs["url"])
-    return json.dumps({"error": f"unknown tool: {name}"})
+def _make_executor(
+    cached_specs: dict,
+    cached_conditions: dict,
+    cached_flash_flood: dict,
+    drive_times: dict[str, float],
+    origin_lat: float,
+    origin_lon: float,
+):
+    """Build a tool executor closure with access to caches and origin coords.
+
+    Returns a callable(name, inputs) -> str that dispatches tool calls.
+    search_catalog is wired here (not as a module-level function) because it
+    needs the live caches and origin coords that only exist inside run_planner.
+    """
+    def execute(name: str, inputs: dict) -> str:
+        if name == "web_search":
+            return web_search(inputs["query"], inputs.get("max_results", 5))
+        if name == "web_fetch":
+            return web_fetch(inputs["url"])
+        if name == "search_catalog":
+            return search_catalog(
+                query=inputs["query"],
+                cached_specs=cached_specs,
+                cached_conditions=cached_conditions,
+                cached_flash_flood=cached_flash_flood,
+                drive_times=drive_times,
+                origin_lat=origin_lat,
+                origin_lon=origin_lon,
+            )
+        return json.dumps({"error": f"unknown tool: {name}"})
+    return execute
 
 
 def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
@@ -194,7 +240,18 @@ def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserCon
 
 
 @traceable(name="run_planner", run_type="chain")
-def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str = "") -> PlannerResponse:
+def run_planner(
+    constraints: UserConstraints,
+    verbose: bool = False,
+    prompt: str = "",
+    on_progress=None,
+) -> PlannerResponse:
+    """
+    Main planning loop. The optional on_progress callback is called at each key stage
+    so callers (e.g. the SSE endpoint) can stream live status updates to the client.
+    Signature: on_progress(stage: str, data: dict) → None.
+    All on_progress calls are guarded so the CLI path and existing tests work unchanged.
+    """
     client = _make_client()
 
     # --- Pre-fetch: geocode, drive times, NWS ---
@@ -205,6 +262,9 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
         raise ValueError(f"Could not geocode origin: {constraints.origin!r}")
     origin_lat, origin_lon = origin_coords
 
+    if on_progress:
+        on_progress("geocoded", {"origin": constraints.origin})
+
     # First pass: broad filter without drive times to get geocoding targets
     pre_candidates = filter_canyons(
         max_duration=constraints.max_duration_hours,
@@ -213,6 +273,9 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
     if not pre_candidates:
         raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
 
+    if on_progress:
+        on_progress("candidates", {"count": len(pre_candidates)})
+
     if verbose:
         print(f"Calculating drive times for {len(pre_candidates)} candidates...")
     drive_times: dict[str, float] = {}
@@ -220,6 +283,9 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
         dt = get_drive_time_hours(origin_lat, origin_lon, canyon.trailhead_lat, canyon.trailhead_lon)
         if dt is not None:
             drive_times[canyon.name] = dt
+
+    if on_progress:
+        on_progress("drive_times", {})
 
     # Second pass: hybrid retrieval with drive times known — semantic ranking + hard filters
     filter_result = hybrid_filter_canyons(
@@ -234,6 +300,10 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
     candidates = filter_result.candidates
     medium_matches = filter_result.medium_matches
 
+    # Report whether semantic ranking was used (vector index present) or fell back to hard-filter
+    if on_progress:
+        on_progress("ranked", {"count": len(candidates), "semantic": filter_result.semantic_used})
+
     if not candidates:
         raise ValueError(
             f"No canyons within {MAX_DRIVE_HOURS}hr drive of {constraints.origin}. "
@@ -243,6 +313,9 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
     if verbose:
         print("Fetching NWS flash flood alerts...")
     nws_data = get_nws_flash_flood_alerts()
+
+    if on_progress:
+        on_progress("nws", {})
 
     # --- Load spec + conditions + flash flood caches ---
     cached_specs = spec_cache.load()
@@ -268,7 +341,16 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
     )
     messages: list[dict] = [{"role": "user", "content": user_message}]
 
+    if on_progress:
+        on_progress("researching", {})
+
+    execute_tool = _make_executor(
+        cached_specs, cached_conditions, cached_flash_flood,
+        drive_times, origin_lat, origin_lon,
+    )
+
     # --- Agentic loop ---
+    n_found = 0  # tracks how many canyons have been confirmed recommended so far
     for iteration in range(MAX_ITERATIONS):
         if verbose:
             print(f"Claude turn {iteration + 1}...")
@@ -289,6 +371,15 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
 
         if response.stop_reason == "end_turn":
             result = _parse_response(response)
+
+            # Emit a "found" event for each recommended canyon so the frontend
+            # can show a running count as the result is parsed.
+            if on_progress:
+                for rec in result.recommendations:
+                    if rec.recommended:
+                        n_found += 1
+                        on_progress("found", {"canyon": rec.canyon, "count": n_found})
+
             # Persist newly discovered specs and conditions for future runs
             updated_specs = spec_cache.update_from_recommendations(cached_specs, result.recommendations)
             spec_cache.save(updated_specs)
@@ -317,7 +408,16 @@ def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str
                     if verbose:
                         arg_preview = json.dumps(block.input)[:80]
                         print(f"  → {block.name}({arg_preview})")
-                    result = _execute_tool(block.name, block.input)
+                    # Emit per-tool progress events so the frontend can show what
+                    # the agent is currently fetching or searching.
+                    if on_progress:
+                        if block.name == "web_search":
+                            on_progress("searching", {"query": block.input.get("query", "")[:60]})
+                        elif block.name == "web_fetch":
+                            on_progress("fetching", {"url": block.input.get("url", "")[:80]})
+                        elif block.name == "search_catalog":
+                            on_progress("searching_catalog", {"query": block.input.get("query", "")[:60]})
+                    result = execute_tool(block.name, block.input)
                     tool_results.append(
                         {
                             "type": "tool_result",

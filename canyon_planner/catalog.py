@@ -113,9 +113,15 @@ CANYONS: list[CanyonSpec] = _load_catalog()
 @dataclass
 class FilterResult:
     """Return type of hybrid_filter_canyons — separates the main candidate pool
-    from semantic-only extras so callers can present them differently to the agent."""
+    from semantic-only extras so callers can present them differently to the agent.
+
+    semantic_used: True when the vector index was queried for ranking; False when
+    the code fell back to hard-filter-only mode (index not yet built). Exposed so
+    callers can report the active retrieval path in progress callbacks.
+    """
     candidates: list[CanyonSpec] = field(default_factory=list)
     medium_matches: list[CanyonSpec] = field(default_factory=list)
+    semantic_used: bool = False
 
 
 def _passes_hard_filter(
@@ -174,13 +180,12 @@ def hybrid_filter_canyons(
 
     if not index_exists():
         logger.warning("Vector index not found — falling back to hard-filter-only mode")
-        canyon_by_name = {c.name: c for c in pool}
         hard_passed = [
             c for c in pool
             if _passes_hard_filter(c, max_duration, allowed, drive_times, max_drive_hours)
         ]
         random.shuffle(hard_passed)
-        return FilterResult(candidates=hard_passed[:max_candidates], medium_matches=[])
+        return FilterResult(candidates=hard_passed[:max_candidates], medium_matches=[], semantic_used=False)
 
     ranked_names = query_similar(prompt, n_results=len(pool))
     canyon_by_name = {c.name: c for c in pool}
@@ -208,7 +213,107 @@ def hybrid_filter_canyons(
     tier2_remaining = [c for c in tier2 if c.name not in candidate_names]
     medium_matches = tier2_remaining[:n_wildcards]
 
-    return FilterResult(candidates=candidates, medium_matches=medium_matches)
+    return FilterResult(candidates=candidates, medium_matches=medium_matches, semantic_used=True)
+
+
+def search_catalog(
+    query: str,
+    cached_specs: dict,
+    cached_conditions: dict,
+    cached_flash_flood: dict,
+    drive_times: dict[str, float],
+    origin_lat: float | None = None,
+    origin_lon: float | None = None,
+    max_results: int = 5,
+) -> str:
+    """Fuzzy-name + semantic catalog search, enriched with all cached data.
+
+    Returns a JSON string containing up to max_results canyons. Each entry
+    includes spec data (rating, drops, pothole, permit), conditions (summary,
+    source, age), flash flood risk, and drive time — all from local caches so
+    the agent can often answer a named-canyon query without any web calls.
+
+    Search order:
+      1. Case-insensitive substring match on canyon name (fast, precise)
+      2. Semantic vector search via query_similar (catches synonym/description queries)
+    Drive time is taken from the pre-computed drive_times dict when available;
+    computed live via OSRM for catalog hits that weren't in the original candidate set.
+    """
+    import json as _json
+
+    # --- Name match ---
+    q = query.lower().strip()
+    matches: list[CanyonSpec] = [c for c in CANYONS if q in c.name.lower() or c.name.lower() in q]
+
+    # --- Semantic fallback ---
+    if not matches:
+        try:
+            if index_exists():
+                matches = query_similar(query, n_results=max_results)
+        except Exception:
+            pass
+
+    if not matches:
+        return _json.dumps({"results": [], "message": f"No canyons found matching {query!r}"})
+
+    results = []
+    for c in matches[:max_results]:
+        entry: dict = {
+            "name": c.name,
+            "region": c.region,
+            "experience_level": c.experience_level,
+            "typical_duration_hours": c.typical_duration_hours,
+        }
+
+        # Drive time — prefer pre-computed; compute live if missing and origin is known
+        if c.name in drive_times:
+            entry["drive_time_hours"] = drive_times[c.name]
+        elif origin_lat is not None and origin_lon is not None:
+            try:
+                from .tools import get_drive_time_hours
+                entry["drive_time_hours"] = get_drive_time_hours(
+                    origin_lat, origin_lon, c.trailhead_lat, c.trailhead_lon
+                )
+            except Exception:
+                entry["drive_time_hours"] = None
+
+        # Spec cache
+        spec = cached_specs.get(c.name)
+        if spec:
+            entry.update({
+                "technical_rating": spec.get("technical_rating"),
+                "num_drops": spec.get("num_drops"),
+                "max_rappel_ft": spec.get("max_rappel_ft"),
+                "danger_rating": spec.get("danger_rating"),
+                "pothole": spec.get("pothole"),
+                "permit_required": spec.get("permit_required"),
+                "description": spec.get("description"),
+                "canyoneeringusa_url": spec.get("canyoneeringusa_url"),
+                "rtr_url": spec.get("rtr_url"),
+                "ropewiki_url": spec.get("ropewiki_url"),
+            })
+
+        # Conditions cache
+        cond = cached_conditions.get(c.name)
+        if cond:
+            entry.update({
+                "conditions_summary": cond.get("conditions_summary"),
+                "conditions_source": cond.get("conditions_source"),
+                "conditions_age_days": cond.get("conditions_age_days"),
+                "roadtripwithryan_url": cond.get("roadtripwithryan_url"),
+            })
+
+        # Flash flood cache
+        ff = cached_flash_flood.get(c.name)
+        if ff:
+            entry.update({
+                "flash_flood_risk": ff.get("flash_flood_risk"),
+                "flash_flood_notes": ff.get("flash_flood_notes"),
+            })
+
+        results.append(entry)
+
+    return _json.dumps({"results": results}, indent=2)
 
 
 def filter_canyons(

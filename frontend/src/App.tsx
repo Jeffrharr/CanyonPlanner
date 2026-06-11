@@ -18,6 +18,49 @@ import { ResultsPanel } from './ResultsPanel'
 const STORAGE_KEY_RESULTS = 'canyon-planner-results'
 const STORAGE_KEY_PROMPT  = 'canyon-planner-prompt'
 
+// ---------------------------------------------------------------------------
+// Progress status helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Payload shape emitted by the backend's on_progress callback.
+ * Fields other than stage are optional — only present for certain stages.
+ */
+interface ProgressData {
+  stage: string
+  count?: number
+  canyon?: string
+  query?: string
+  url?: string
+  origin?: string
+  semantic?: boolean
+}
+
+/**
+ * Convert a raw progress payload into a human-readable status string for
+ * display while the planning loop is running. Returns '' for unknown stages.
+ */
+function formatStatus(d: ProgressData): string {
+  switch (d.stage) {
+    case 'parsed':      return 'Parsing request...'
+    case 'geocoded':    return `Finding canyons near ${d.origin ?? ''}...`
+    case 'candidates':  return `Found ${d.count} candidates...`
+    case 'ranked':      return d.semantic ? 'Ranking by relevance...' : 'Filtering candidates...'
+    case 'drive_times': return 'Calculating drive times...'
+    case 'nws':         return 'Checking flash flood alerts...'
+    case 'researching': return 'Researching conditions...'
+    case 'searching':          return `Searching: ${d.query ?? ''}...`
+    case 'fetching':           return `Reading: ${d.url ?? ''}...`
+    case 'searching_catalog':  return `Looking up: ${d.query ?? ''}...`
+    case 'found':       return `Found ${d.count} recommended canyon${d.count === 1 ? '' : 's'}...`
+    default:            return ''
+  }
+}
+
+// ---------------------------------------------------------------------------
+// App component
+// ---------------------------------------------------------------------------
+
 export default function App() {
   // useState<T>(initialValue) returns [currentValue, setterFunction].
   // When you call the setter, React re-renders the component with the new value.
@@ -30,6 +73,7 @@ export default function App() {
     localStorage.getItem(STORAGE_KEY_PROMPT) ?? ''
   )
   const [loading, setLoading] = useState<boolean>(false)
+  const [status, setStatus] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [results, setResults] = useState<PlannerResponse | null>(() => {
     try {
@@ -48,32 +92,71 @@ export default function App() {
     e.preventDefault()
 
     setLoading(true)
+    setStatus('')
     setError(null)
     setResults(null)
 
     try {
-      // fetch() is the browser's built-in HTTP client — no axios needed for
-      // something this simple. We call /api/plan which Vite proxies to
-      // http://localhost:8000/plan (configured in vite.config.ts).
-      const response = await fetch('/api/plan', {
+      // We POST to the SSE endpoint and read the response body as a stream.
+      // EventSource doesn't support POST bodies, so we use fetch + ReadableStream
+      // and parse the SSE wire format manually.
+      const response = await fetch('/api/plan/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
       })
 
       if (!response.ok) {
-        // FastAPI returns { "detail": "..." } for HTTPException errors.
         const data = await response.json()
         throw new Error(data.detail ?? `Server error ${response.status}`)
       }
 
-      const data: PlannerResponse = await response.json()
-      setResults(data)
-      localStorage.setItem(STORAGE_KEY_RESULTS, JSON.stringify(data))
-      localStorage.setItem(STORAGE_KEY_PROMPT, prompt)
+      const reader = response.body!.getReader()
+      const decoder = new TextDecoder()
+      let buf = ''
+
+      // Parse the SSE stream line-by-line. The wire format is:
+      //   event: <kind>\n
+      //   data: <json>\n
+      //   \n
+      // We accumulate incomplete chunks in buf and process complete lines.
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buf += decoder.decode(value, { stream: true })
+        const lines = buf.split('\n')
+        buf = lines.pop()!   // keep the incomplete trailing line for the next chunk
+
+        let eventType = 'message'
+        for (const line of lines) {
+          if (line.startsWith('event: ')) {
+            eventType = line.slice(7).trim()
+            continue
+          }
+          if (line.startsWith('data: ')) {
+            const data = JSON.parse(line.slice(6))
+            if (eventType === 'progress') {
+              const msg = formatStatus(data as ProgressData)
+              if (msg) setStatus(msg)
+            }
+            if (eventType === 'result') {
+              setResults(data as PlannerResponse)
+              setStatus('')
+              localStorage.setItem(STORAGE_KEY_RESULTS, JSON.stringify(data))
+              localStorage.setItem(STORAGE_KEY_PROMPT, prompt)
+            }
+            if (eventType === 'error') {
+              throw new Error((data as { message: string }).message)
+            }
+            // Reset for the next SSE frame
+            eventType = 'message'
+          }
+        }
+      }
     } catch (err) {
       // err is typed as unknown in TypeScript — you have to narrow it before use.
       setError(err instanceof Error ? err.message : 'Something went wrong')
+      setStatus('')
     } finally {
       // finally runs whether the try succeeded or failed — same as Python.
       setLoading(false)
@@ -124,19 +207,23 @@ export default function App() {
           </button>
         </form>
 
+        {/* Live status — shown while the SSE stream is active.
+            The spinning indicator uses Tailwind's animate-spin class.
+            We use the Unicode COMBINING ENCLOSING CIRCLE BACKSLASH character as
+            a simple spinner that doesn't need extra dependencies. */}
+        {status && (
+          <div className="mt-4 flex items-center gap-2 text-sm text-slate-500">
+            <span className="inline-block animate-spin select-none">&#10227;</span>
+            <span>{status}</span>
+          </div>
+        )}
+
         {/* Error message — only rendered when error is non-null.
             In JSX, {condition && <element />} renders the element only when
             condition is truthy. It's the JSX equivalent of an if-block. */}
         {error && (
           <div className="mt-4 p-4 bg-red-50 border border-red-200 rounded-lg text-red-700">
             {error}
-          </div>
-        )}
-
-        {/* Loading state */}
-        {loading && (
-          <div className="mt-8 text-center text-slate-500">
-            <p>Researching canyons — this takes 30–90 seconds...</p>
           </div>
         )}
 

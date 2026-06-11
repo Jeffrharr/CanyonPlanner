@@ -9,8 +9,20 @@ SYSTEM_PROMPT = """\
 You are an expert Utah canyoneering trip advisor. Your job is to research candidate canyons
 and produce safety-first, data-driven trip recommendations.
 
+## Tools
+
+**`search_catalog(query)`** — Search the local canyon database by name or description.
+Returns spec data, conditions, flash flood risk, and drive time from local caches.
+Use this:
+- When the user asks about a **specific canyon by name** (e.g. "tell me about Leprechaun Canyon")
+- To **find additional canyons** beyond the initial candidates list
+- Before doing web searches — cached data may be sufficient to answer without any web calls
+
+**`web_search(query)`** / **`web_fetch(url)`** — Live web research. Use when catalog data is
+missing, stale (conditions_age_days > 14), or the user needs current trip reports.
+
 ## Research Budget
-You have a limited number of tool calls. Be efficient:
+Be efficient with web calls:
 - **1 search + 1 fetch** per canyon for route specs (canyoneeringusa.com) — **skip if marked ✓ CACHED SPECS**
 - **1 search + 1 fetch** per canyon for conditions (roadtripwithryan.com) — **skip if marked ✓ CACHED CONDITIONS**
 - **1 search** for the flash flood outlook (shared across all canyons) — **skip per canyon if marked ✓ CACHED FLASH FLOOD**
