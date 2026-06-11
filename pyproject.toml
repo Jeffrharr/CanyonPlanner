@@ -14,12 +14,18 @@ dependencies = [
     "python-dotenv>=1.0",
     "fastapi>=0.136.1",
     "uvicorn>=0.47.0",
+    "langsmith>=0.1",
+    "sentence-transformers>=3.0",
+    "chromadb>=0.5",
+    "fastembed>=0.3",
+    "rank-bm25>=0.2",
 ]
 
 [project.scripts]
 canyon-planner = "canyon_planner.cli:main"
 canyon-planner-api = "canyon_planner.api:serve"
 canyon-planner-scrape = "canyon_planner.scraper:main"
+canyon-planner-embed = "canyon_planner.embeddings:build_cli"
 
 [build-system]
 requires = ["hatchling"]

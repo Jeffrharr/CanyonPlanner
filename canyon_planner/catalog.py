@@ -18,10 +18,17 @@ from __future__ import annotations
 import json
 import logging
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .models import ExperienceLevel
+
+# Deferred imports to avoid a circular dependency: embeddings.py imports
+# CanyonSpec from this module, so we can't import from embeddings at the
+# top level. These are resolved at call-time inside hybrid_filter_canyons().
+# The names are re-exported here so tests can monkeypatch them at the
+# canyon_planner.catalog level without touching the embeddings module.
+from .embeddings import index_exists, query_similar  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +108,107 @@ def _load_catalog() -> list[CanyonSpec]:
 # If the catalog is missing, importing this module will fail loudly: this is the
 # intended behavior, since the app has no meaningful operation without canyons.
 CANYONS: list[CanyonSpec] = _load_catalog()
+
+
+@dataclass
+class FilterResult:
+    """Return type of hybrid_filter_canyons — separates the main candidate pool
+    from semantic-only extras so callers can present them differently to the agent."""
+    candidates: list[CanyonSpec] = field(default_factory=list)
+    medium_matches: list[CanyonSpec] = field(default_factory=list)
+
+
+def _passes_hard_filter(
+    canyon: CanyonSpec,
+    max_duration: float,
+    experience: set[str],
+    drive_times: dict[str, float],
+    max_drive_hours: float,
+) -> bool:
+    """Return True if canyon satisfies all hard constraints.
+
+    Mirrors the filter logic in filter_canyons() applied to a single canyon,
+    extracted here so hybrid_filter_canyons() can classify each canyon while
+    walking the semantic ranking without rebuilding the set of allowed canyons.
+    """
+    if canyon.typical_duration_hours > max_duration * 1.5:
+        return False
+    if canyon.experience_level not in experience:
+        return False
+    dt = drive_times.get(canyon.name)
+    if dt is not None and dt > max_drive_hours:
+        return False
+    return True
+
+
+def hybrid_filter_canyons(
+    prompt: str,
+    max_duration: float,
+    experience: list[ExperienceLevel],
+    drive_times: dict[str, float] | None = None,
+    max_drive_hours: float = 8.0,
+    max_candidates: int = 5,
+    n_wildcards: int = 2,
+    _canyon_pool: list[CanyonSpec] | None = None,
+) -> FilterResult:
+    """Hybrid retrieval: hard filters first, semantic ranking second.
+
+    Walks the semantic ranking from query_similar() and splits canyons into:
+      Tier 1 — pass all hard constraints (duration, experience, drive time)
+      Tier 2 — semantically close but fail ≥1 hard constraint
+
+    Builds the main candidate pool (up to max_candidates) from Tier 1 first,
+    then Tier 2 if needed. Appends up to n_wildcards medium matches from the
+    remaining Tier 2 entries — returned separately so the agent prompt can
+    label them clearly as outside the stated constraints.
+
+    Falls back to filter_canyons() (hard-filter-only) when the vector index
+    hasn't been built yet, with medium_matches=[].
+
+    _canyon_pool: override the module-level CANYONS list; used in tests to
+    inject a controlled set of canyons without touching disk.
+    """
+    pool = _canyon_pool if _canyon_pool is not None else CANYONS
+    drive_times = drive_times or {}
+    allowed = set(experience)
+
+    if not index_exists():
+        logger.warning("Vector index not found — falling back to hard-filter-only mode")
+        canyon_by_name = {c.name: c for c in pool}
+        hard_passed = [
+            c for c in pool
+            if _passes_hard_filter(c, max_duration, allowed, drive_times, max_drive_hours)
+        ]
+        random.shuffle(hard_passed)
+        return FilterResult(candidates=hard_passed[:max_candidates], medium_matches=[])
+
+    ranked_names = query_similar(prompt, n_results=len(pool))
+    canyon_by_name = {c.name: c for c in pool}
+
+    tier1: list[CanyonSpec] = []
+    tier2: list[CanyonSpec] = []
+    for name in ranked_names:
+        canyon = canyon_by_name.get(name)
+        if canyon is None:
+            continue
+        if _passes_hard_filter(canyon, max_duration, allowed, drive_times, max_drive_hours):
+            tier1.append(canyon)
+        else:
+            tier2.append(canyon)
+
+    # Build main pool: Tier 1 fills first, Tier 2 makes up any shortfall
+    candidates: list[CanyonSpec] = []
+    candidates.extend(tier1[:max_candidates])
+    if len(candidates) < max_candidates:
+        remaining_slots = max_candidates - len(candidates)
+        candidates.extend(tier2[:remaining_slots])
+
+    # Medium matches: next n_wildcards Tier 2 entries not already in the pool
+    candidate_names = {c.name for c in candidates}
+    tier2_remaining = [c for c in tier2 if c.name not in candidate_names]
+    medium_matches = tier2_remaining[:n_wildcards]
+
+    return FilterResult(candidates=candidates, medium_matches=medium_matches)
 
 
 def filter_canyons(

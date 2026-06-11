@@ -116,6 +116,63 @@ The original design used a ceiling: "intermediate" meant beginner+intermediate c
 
 ---
 
+## Semantic canyon retrieval: dense embeddings + chromadb
+
+**Decision:** Canyon candidates are ranked by cosine similarity to the user's raw prompt using
+`sentence-transformers/all-MiniLM-L6-v2` (384-dim dense embeddings) stored in a local chromadb
+collection at `~/.cache/canyon-planner/canyon_vectors/`. Hard filters (duration, experience,
+drive time) still apply; semantic ranking determines ordering within and between tiers.
+
+**Three-tier retrieval in `hybrid_filter_canyons`:**
+1. **Tier 1** — canyons passing all hard filters, ranked by semantic similarity → fills main pool first
+2. **Tier 2** — semantically close canyons failing ≥1 hard filter → fills main pool if Tier 1 < `max_candidates`
+3. **Medium matches** — semantic-only extras listed separately in the agent prompt → 1-2 canyons beyond the main pool
+
+The agent receives medium matches in a labeled section ("may not meet all constraints") so it can decide whether to research them rather than treating them as full candidates.
+
+**Dual embedding backend (auto-selected at runtime):**
+- CUDA available → `sentence-transformers` on GPU (fast)
+- CPU only → `fastembed` via ONNX Runtime (lighter runtime, no CUDA dependency)
+- Fallback → `sentence-transformers` on CPU
+
+The `_get_encoder()` helper encapsulates this selection and is the sole patch point in tests.
+
+**Hybrid BM25 + dense with Reciprocal Rank Fusion:**
+Both signals are run at query time and fused with RRF (`score(d) = Σ 1/(60 + rank_i(d))`):
+- **Dense** handles semantic intent — "technical slot canyon" surfaces canyons described as
+  narrow rappelling routes even without shared keywords.
+- **BM25** handles keyword precision — exact canyon names, region names, and experience-level
+  terms that dense embeddings can under-weight.
+- **RRF** promotes canyons that rank highly on both signals without requiring score
+  normalisation. The k=60 constant is the standard from Cormack et al. (2009).
+- When BM25 scores are all zero (no token overlap), the fused result falls back to the
+  dense ranking transparently.
+
+The BM25 corpus is saved as `canyon_vectors/bm25_corpus.json` by `build_index`, keyed by
+canyon name → embedding document text. Built and rebuilt with the chromadb collection;
+no separate build step needed.
+
+**Idempotency:** `build_index()` deletes and recreates the chromadb collection on every call.
+This keeps re-runs clean without requiring diff logic on the catalog.
+
+**Run order:** `canyon-planner-scrape` → `canyon-planner-embed` → `canyon-planner`.
+
+---
+
+## LangSmith tracing via `wrap_anthropic` + `@traceable`
+
+**Decision:** All Anthropic client creation goes through a `_make_client()` helper in `orchestrator.py` that wraps the client with `langsmith.wrappers.wrap_anthropic`. Both `parse_constraints_from_prompt` and `run_planner` are decorated with `@traceable`.
+
+**Why `wrap_anthropic` over manual tracing?** It auto-traces every `client.messages.create` call, including each iteration of the agentic loop, with token counts, latency, tool inputs/outputs, and the full message chain — all without touching the call sites. `@traceable` creates named parent spans so each function appears as a named run in the LangSmith UI with its inputs and outputs captured.
+
+**Why not LangGraph?** The existing hand-rolled loop is ~60 clean lines. LangGraph adds a graph abstraction and execution engine that would wrap identical behavior in framework overhead without meaningful benefit. The raw Anthropic SDK loop is already fully observable with `wrap_anthropic`.
+
+**No-op when unset:** `wrap_anthropic` is a no-op when `LANGSMITH_TRACING` is not set in the environment. The helper needs no conditional logic — it always calls `wrap_anthropic`, which simply returns the unwrapped client when tracing is disabled.
+
+**Env vars:** `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, and `LANGSMITH_PROJECT=canyon-planner`. All three are documented in `.env.example`.
+
+---
+
 ## Cache is write-through after every successful run
 
 **Decision:** `spec_cache.save()`, `save_conditions()`, `save_flash_flood()` are called unconditionally after every `end_turn` result.
@@ -123,3 +180,31 @@ The original design used a ceiling: "intermediate" meant beginner+intermediate c
 **Why?** Any canyon that was researched in this run — even one that came back `recommended=false` — has valid spec and conditions data worth caching. Future runs skip Phase 1/2/3 for those canyons entirely, saving tool calls regardless of recommendation status.
 
 **Edge case:** Flash flood data is time-sensitive. The conditions cache stores `conditions_age_days`, so the agent can re-evaluate freshness on the next run. Stale conditions (`age_days > 14` or `null`) cause `recommended=false` to be set, so the agent will re-fetch on the next run when that canyon is a candidate again.
+
+---
+
+## LLM evaluator runs after cache write, not before
+
+**Decision:** `evaluate_response` is called after all three caches are persisted, not before.
+
+**Why?** The evaluator scores the same data the user will see. Running it before the cache write would mean scoring a response that could be altered by `_parse_response` sanitisation, then caching the un-evaluated version. Post-cache placement is simpler and ensures the cached data and the displayed data are identical.
+
+**Failure mode:** The evaluator never raises — all exceptions are caught and the unscored response is returned. The planner output is never blocked by an evaluator failure.
+
+---
+
+## LLM evaluator is a single batched Haiku call, not one call per canyon
+
+**Decision:** `evaluate_response` makes one `client.messages.create` call that evaluates all recommendations at once by serializing them into the user message.
+
+**Why?** API latency dominates evaluation cost. One call with N recommendations costs roughly the same as one call for one recommendation (plus slightly more input tokens). Separate calls would add N × round-trip latency with no quality benefit.
+
+**Tradeoff:** The model may occasionally drop one recommendation from its response if the list is very long. `evaluate_response` handles this gracefully — missing canyons get `eval=None` rather than causing an error.
+
+---
+
+## `low_confidence` is computed by Python, not produced by the LLM
+
+**Decision:** `EvalResult.low_confidence` is set by a Pydantic `model_validator` from the four integer scores, not requested from the LLM.
+
+**Why?** The LLM might compute it inconsistently (calling something "low confidence" while scoring all dimensions ≥ 7). Python computes it deterministically as `any(score ≤ 4)` — the threshold is in one place and can be changed without touching the prompt.

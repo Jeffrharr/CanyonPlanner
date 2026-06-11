@@ -124,7 +124,7 @@ async def plan(request: PlanRequest) -> PlannerResponse:
 
         # Step 2: run the full agentic planning loop.
         # This is the slow part (30–90s) — it researches each canyon.
-        result = await asyncio.to_thread(run_planner, constraints)
+        result = await asyncio.to_thread(run_planner, constraints, False, request.prompt)
 
         return result
 

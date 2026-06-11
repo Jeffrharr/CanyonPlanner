@@ -133,10 +133,14 @@ def build_user_message(
     # max_results injected here (not in SYSTEM_PROMPT) to preserve prompt cache hits
     # across runs with different values. See DECISIONS.md.
     max_results: int = 3,
+    # Semantic-only extras that may not satisfy all hard constraints; listed separately
+    # so the agent knows they're outside stated constraints, not primary candidates.
+    medium_matches: list[CanyonSpec] | None = None,
 ) -> str:
     cached_specs = cached_specs or {}
     cached_conditions = cached_conditions or {}
     cached_flash_flood = cached_flash_flood or {}
+    medium_matches = medium_matches or []
     cached_spec_count = sum(1 for c in candidates if c.name in cached_specs)
     cached_cond_count = sum(1 for c in candidates if c.name in cached_conditions)
     cached_ff_count = sum(1 for c in candidates if c.name in cached_flash_flood)
@@ -203,6 +207,23 @@ def build_user_message(
         cache_notes.append(f"{cached_ff_count}/{len(candidates)} canyons have cached flash flood (skip Phase 3)")
     cached_note = f"\n**{' · '.join(cache_notes)}.**" if cache_notes else ""
 
+    medium_section = ""
+    if medium_matches:
+        medium_lines = []
+        for c in medium_matches:
+            dt = drive_times.get(c.name)
+            dt_str = f"{dt}hr drive" if dt is not None else "drive time unknown"
+            medium_lines.append(
+                f"- **{c.name}** ({c.region})  |  {dt_str}  |  ~{c.typical_duration_hours}hr  |  {c.experience_level}"
+            )
+        medium_section = (
+            "\n\n## Medium Matches\n"
+            "These canyons match the semantic character of your request but may not meet all "
+            "your constraints (experience level, duration, or drive time). Research them only "
+            "after all primary candidates are exhausted.\n\n"
+            + "\n".join(medium_lines)
+        )
+
     return f"""\
 Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
 
@@ -224,7 +245,7 @@ Drive times are pre-calculated from {constraints.origin} — use these values ex
 {chr(10).join(canyon_lines)}
 
 ## NWS Flash Flood Status (Utah, checked now)
-{_format_nws(nws_data)}
+{_format_nws(nws_data)}{medium_section}
 
 ---
 

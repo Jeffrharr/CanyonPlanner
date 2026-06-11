@@ -6,9 +6,12 @@ import re
 from datetime import datetime, timezone
 
 import anthropic
+from langsmith import traceable
+from langsmith.wrappers import wrap_anthropic
 
 from . import cache as spec_cache
-from .catalog import filter_canyons
+from .catalog import filter_canyons, hybrid_filter_canyons
+from .evaluator import evaluate_response
 from .models import CanyonRecommendation, PlannerResponse, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
 from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
@@ -58,6 +61,12 @@ TOOL_DEFS = [
         "cache_control": {"type": "ephemeral"},
     },
 ]
+
+
+def _make_client() -> anthropic.Anthropic:
+    # wrap_anthropic patches messages.create/stream so every API call is auto-traced in LangSmith.
+    # It's a no-op when LANGSMITH_TRACING is not set — safe to always call, no conditional needed.
+    return wrap_anthropic(anthropic.Anthropic())
 
 
 def _execute_tool(name: str, inputs: dict) -> str:
@@ -147,9 +156,10 @@ Reply with ONLY a JSON object — no prose:
 """
 
 
+@traceable(name="parse_constraints", run_type="chain")
 def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserConstraints:
     """Use a fast Claude model to extract structured constraints from natural language."""
-    client = anthropic.Anthropic()
+    client = _make_client()
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     if verbose:
@@ -183,8 +193,9 @@ def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserCon
     )
 
 
-def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerResponse:
-    client = anthropic.Anthropic()
+@traceable(name="run_planner", run_type="chain")
+def run_planner(constraints: UserConstraints, verbose: bool = False, prompt: str = "") -> PlannerResponse:
+    client = _make_client()
 
     # --- Pre-fetch: geocode, drive times, NWS ---
     if verbose:
@@ -194,29 +205,34 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
         raise ValueError(f"Could not geocode origin: {constraints.origin!r}")
     origin_lat, origin_lon = origin_coords
 
-    candidates = filter_canyons(
+    # First pass: broad filter without drive times to get geocoding targets
+    pre_candidates = filter_canyons(
         max_duration=constraints.max_duration_hours,
         experience=constraints.experience,
     )
-    if not candidates:
+    if not pre_candidates:
         raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
 
     if verbose:
-        print(f"Calculating drive times for {len(candidates)} candidates...")
+        print(f"Calculating drive times for {len(pre_candidates)} candidates...")
     drive_times: dict[str, float] = {}
-    for canyon in candidates:
+    for canyon in pre_candidates:
         dt = get_drive_time_hours(origin_lat, origin_lon, canyon.trailhead_lat, canyon.trailhead_lon)
         if dt is not None:
             drive_times[canyon.name] = dt
 
-    # Re-filter after drive times are known
-    candidates = filter_canyons(
+    # Second pass: hybrid retrieval with drive times known — semantic ranking + hard filters
+    filter_result = hybrid_filter_canyons(
+        prompt=prompt,
         max_duration=constraints.max_duration_hours,
         experience=constraints.experience,
         drive_times=drive_times,
         max_drive_hours=MAX_DRIVE_HOURS,
         max_candidates=5,
+        n_wildcards=2,
     )
+    candidates = filter_result.candidates
+    medium_matches = filter_result.medium_matches
 
     if not candidates:
         raise ValueError(
@@ -232,12 +248,13 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
     cached_specs = spec_cache.load()
     cached_conditions = spec_cache.load_conditions()
     cached_flash_flood = spec_cache.load_flash_flood()
-    cached_spec_hit = sum(1 for c in candidates if c.name in cached_specs)
-    cached_cond_hit = sum(1 for c in candidates if c.name in cached_conditions)
-    cached_ff_hit = sum(1 for c in candidates if c.name in cached_flash_flood)
+    all_surfaced = candidates + medium_matches
+    cached_spec_hit = sum(1 for c in all_surfaced if c.name in cached_specs)
+    cached_cond_hit = sum(1 for c in all_surfaced if c.name in cached_conditions)
+    cached_ff_hit = sum(1 for c in all_surfaced if c.name in cached_flash_flood)
     logger.info(
-        "Cache hits for %d candidates — specs: %d, conditions: %d, flash flood: %d",
-        len(candidates), cached_spec_hit, cached_cond_hit, cached_ff_hit,
+        "Candidates: %d primary, %d medium matches — cache hits: specs %d, conditions %d, ff %d",
+        len(candidates), len(medium_matches), cached_spec_hit, cached_cond_hit, cached_ff_hit,
     )
 
     # --- Build initial message ---
@@ -247,6 +264,7 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
         today=today, cached_specs=cached_specs, cached_conditions=cached_conditions,
         cached_flash_flood=cached_flash_flood,
         max_results=constraints.max_results,
+        medium_matches=medium_matches,
     )
     messages: list[dict] = [{"role": "user", "content": user_message}]
 
@@ -285,6 +303,9 @@ def run_planner(constraints: UserConstraints, verbose: bool = False) -> PlannerR
                 "Cache saved after run — new specs: %d, conditions: %d, flash flood: %d",
                 new_specs, new_conds, new_ff,
             )
+            # Post-run quality scoring — a single Haiku call that scores each recommendation
+            # on 4 dimensions and appends a caveat for low-confidence results. Never raises.
+            result = evaluate_response(result, constraints, prompt=prompt, client=client)
             return result
 
         if response.stop_reason == "tool_use":

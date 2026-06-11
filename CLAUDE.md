@@ -16,7 +16,19 @@ canyon-planner -v "..."          # verbose: shows parsed constraints + tool call
 canyon-planner -n 5 "..."        # stop after 5 recommended canyons (default: 3)
 ```
 
-Requires `ANTHROPIC_API_KEY` in `.env`.
+Requires `ANTHROPIC_API_KEY` in `.env`. Copy `.env.example` to `.env` and fill in your values.
+
+## LangSmith Tracing (optional)
+
+Add these to `.env` to enable full observability into every agent run:
+
+```
+LANGSMITH_API_KEY=...
+LANGSMITH_TRACING=true
+LANGSMITH_PROJECT=canyon-planner
+```
+
+When enabled, every `client.messages.create` call — including each iteration of the agentic loop — is traced with token counts, latency, tool inputs/outputs, and the full message chain. `parse_constraints` and `run_planner` appear as named parent spans. Get a free key at https://smith.langchain.com.
 
 ## Frontend
 
@@ -55,6 +67,21 @@ Outputs:
 
 Run once after setup, then periodically (cron/celery) to pick up new canyons. Safe to re-run — idempotent.
 
+## Canyon Vector Index
+
+`canyon-planner-embed` builds a local chromadb vector index for semantic candidate retrieval:
+
+```bash
+canyon-planner-embed          # build index from scraped catalog
+canyon-planner-embed -v       # verbose output
+```
+
+Outputs: `~/.cache/canyon-planner/canyon_vectors/` — chromadb collection used by `hybrid_filter_canyons()` in `catalog.py`.
+
+**Run order:** `canyon-planner-scrape` → `canyon-planner-embed` → `canyon-planner`
+
+The planner falls back to hard-filter-only mode (`filter_canyons`) if the vector index is absent. Embedding backend is auto-selected: CUDA sentence-transformers when available, fastembed (ONNX) otherwise.
+
 ## Tests
 
 ```bash
@@ -62,9 +89,11 @@ uv run pytest tests/ -v
 ```
 
 Tests cover: candidate filtering (`test_catalog.py`), Literal type enforcement
-(`test_models.py`), all three caches with TTL expiry (`test_cache.py`), and
-response parsing + prompt construction (`test_orchestrator.py`). No real API
-calls are made — the orchestrator tests stub the Anthropic `Message` type.
+(`test_models.py`), all three caches with TTL expiry (`test_cache.py`), response
+parsing + prompt construction (`test_orchestrator.py`), vector index build/query
+(`test_embeddings.py`), hybrid retrieval tier logic (`test_hybrid_catalog.py`),
+and LLM evaluator scoring + failure modes (`test_evaluator.py`). No real API
+calls or model downloads are made — all Claude interactions are stubbed.
 
 `test_catalog.py` loads the real scraped catalog from disk, so it requires
 `canyon-planner-scrape` to have been run at least once.
@@ -79,9 +108,16 @@ orchestrator.py     Two-phase driver:
                       2. run_planner — agentic loop: geocode, filter, drive times,
                          NWS alerts, then Claude researches candidates until it has
                          max_results recommended canyons and emits JSON
-models.py           Pydantic models: UserConstraints, CanyonRecommendation, PlannerResponse
+models.py           Pydantic models: UserConstraints, CanyonRecommendation, PlannerResponse,
+                    EvalResult (low_confidence auto-computed from 4 dimension scores)
 catalog.py          Canyon catalog loader (reads scraped JSON) + filter_canyons() pre-filter.
                     Raises CatalogMissingError if the scraper has not been run.
+embeddings.py       Vector index build/query — canyon-planner-embed command, used by
+                    hybrid_filter_canyons() for semantic candidate ranking.
+                    Auto-selects GPU (sentence-transformers) or CPU (fastembed/ONNX) backend.
+evaluator.py        Post-run LLM quality scoring (single Haiku call). Scores constraint
+                    adherence, conditions grounding, recency, and coherence (0–10 each).
+                    Low-confidence results (any score ≤ 4) get a warning caveat. Never raises.
 prompts.py          SYSTEM_PROMPT (static, cached) + build_user_message() (dynamic)
 tools.py            web_search, web_fetch, geocode, get_drive_time_hours, get_nws_flash_flood_alerts
 cache.py            File-based JSON caches for specs, conditions, and flash flood assessments

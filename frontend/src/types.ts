@@ -14,6 +14,15 @@ export type DangerRating = 'R' | 'X'
 export type FlashFloodRisk = 'low' | 'moderate' | 'high' | 'unknown'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'expert'
 
+export interface EvalResult {
+  constraint_adherence: number   // 0-10
+  conditions_grounding: number   // 0-10
+  recency: number                // 0-10
+  recommendation_coherence: number  // 0-10
+  notes: string
+  low_confidence: boolean
+}
+
 export interface CanyonRecommendation {
   canyon: string
   region: string
@@ -37,6 +46,7 @@ export interface CanyonRecommendation {
   canyoneeringusa_url: string | null
   roadtripwithryan_url: string | null
   ropewiki_url: string | null
+  eval: EvalResult | null
 }
 
 export interface PlannerResponse {

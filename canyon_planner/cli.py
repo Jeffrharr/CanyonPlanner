@@ -65,7 +65,7 @@ def main(prompt: str | None, verbose: bool, max_results: int | None) -> None:
                 f"max_results {constraints.max_results}[/dim]"
             )
 
-        response = run_planner(constraints, verbose=verbose)
+        response = run_planner(constraints, verbose=verbose, prompt=prompt)
         print_results(response)
 
     except KeyboardInterrupt:
