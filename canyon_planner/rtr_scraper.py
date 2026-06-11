@@ -302,6 +302,7 @@ def _parse_trip_page(url: str, region_name: str) -> tuple[dict | None, dict | No
 
     full_text = soup.get_text().lower()
     permit_required = "permit is required" in full_text
+    pothole = "pothole" in overview.get("GEAR", "").lower()
 
     catalog_entry: dict = {
         "name": name,
@@ -319,16 +320,20 @@ def _parse_trip_page(url: str, region_name: str) -> tuple[dict | None, dict | No
     }
 
     spec_entry: dict = {
+        # Core fields — identical shape to scraper.py's spec_entry so prompts.py
+        # can access all fields without KeyError regardless of source.
         "technical_rating": technical_rating,
         "num_drops": num_drops,
         "max_rappel_ft": max_rappel_ft,
         "danger_rating": danger_rating,
         "description": description,
+        "pothole": pothole,
         "permit_required": permit_required,
+        "cached_at": datetime.now(timezone.utc).isoformat(),
+        # RTR-specific extras consumed by the agent prompt
         "rtr_url": url,
         "flashflood_text": flashflood_text,
         "water_text": water_text,
-        "cached_at": datetime.now(timezone.utc).isoformat(),
     }
 
     return catalog_entry, spec_entry
