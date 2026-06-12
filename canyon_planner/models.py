@@ -44,7 +44,7 @@ class EvalResult(BaseModel):
 class UserConstraints(BaseModel):
     # experience is an explicit allowlist, not a ceiling — ["intermediate"] excludes beginners,
     # ["intermediate", "expert"] expresses a range. See DECISIONS.md.
-    origin: str
+    origin: Optional[str] = None   # None when not mentioned and no browser coords available
     date_range: tuple[str, str]
     max_duration_hours: float
     experience: list[ExperienceLevel]

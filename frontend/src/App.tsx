@@ -75,12 +75,25 @@ export default function App() {
   const [loading, setLoading] = useState<boolean>(false)
   const [status, setStatus] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
+  const [geoCoords, setGeoCoords] = useState<{ lat: number; lon: number } | null>(null)
   const [results, setResults] = useState<PlannerResponse | null>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_RESULTS)
       return saved ? (JSON.parse(saved) as PlannerResponse) : null
     } catch {
       return null
+    }
+  })
+
+  // Request geolocation once on mount — silently, no prompt if denied.
+  // Stored in state and sent with every plan request as a fallback origin.
+  useState(() => {
+    if ('geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        pos => setGeoCoords({ lat: pos.coords.latitude, lon: pos.coords.longitude }),
+        () => {},  // denied or unavailable — that's fine, drive time just won't show
+        { timeout: 5000 },
+      )
     }
   })
 
@@ -103,7 +116,10 @@ export default function App() {
       const response = await fetch('/api/plan/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt }),
+        body: JSON.stringify({
+          prompt,
+          ...(geoCoords && { origin_lat: geoCoords.lat, origin_lon: geoCoords.lon }),
+        }),
       })
 
       if (!response.ok) {

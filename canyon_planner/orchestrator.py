@@ -95,8 +95,8 @@ def _make_executor(
     cached_conditions: dict,
     cached_flash_flood: dict,
     drive_times: dict[str, float],
-    origin_lat: float,
-    origin_lon: float,
+    origin_lat: float | None,
+    origin_lon: float | None,
 ):
     """Build a tool executor closure with access to caches and origin coords.
 
@@ -174,6 +174,9 @@ Today's date is {today}. If no date is mentioned, assume the next upcoming weeke
 If duration is not mentioned, assume 6 hours.
 If group size is not mentioned, assume 4.
 
+For origin: extract only if the user explicitly mentions a city or starting location
+(e.g. "from Denver", "leaving SLC", "near Moab"). If no origin is mentioned, set to null.
+
 For experience, output a JSON array of allowed levels from ["beginner", "intermediate", "expert"].
 Examples:
 - "beginner" → ["beginner"]
@@ -193,7 +196,7 @@ Otherwise default to 3.
 Always reply with ONLY a valid JSON object — no prose, no explanation, even if the query
 seems unusual. Use defaults for any field not mentioned:
 {{
-  "origin": "City, State",
+  "origin": "City, State or null",
   "start_date": "YYYY-MM-DD",
   "end_date": "YYYY-MM-DD",
   "max_duration_hours": 6.0,
@@ -236,8 +239,10 @@ def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserCon
     )
 
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    raw_origin = data.get("origin")
+    origin = raw_origin if isinstance(raw_origin, str) and raw_origin.strip() else None
     return UserConstraints(
-        origin=data.get("origin", "Salt Lake City, Utah"),
+        origin=origin,
         date_range=(data.get("start_date", today_str), data.get("end_date", today_str)),
         max_duration_hours=float(data.get("max_duration_hours", 6.0)),
         experience=experience,
@@ -253,25 +258,42 @@ def run_planner(
     verbose: bool = False,
     prompt: str = "",
     on_progress=None,
+    browser_coords: tuple[float, float] | None = None,
 ) -> PlannerResponse:
     """
     Main planning loop. The optional on_progress callback is called at each key stage
     so callers (e.g. the SSE endpoint) can stream live status updates to the client.
     Signature: on_progress(stage: str, data: dict) → None.
     All on_progress calls are guarded so the CLI path and existing tests work unchanged.
+
+    Origin resolution priority:
+      1. constraints.origin (extracted from prompt by Haiku) — geocoded to coords
+      2. browser_coords (lat/lon sent by the frontend) — used directly, no geocode
+      3. Neither available — drive times and distance filtering are skipped entirely
     """
     client = _make_client()
 
-    # --- Pre-fetch: geocode, drive times, NWS ---
-    if verbose:
-        print(f"Geocoding {constraints.origin!r}...")
-    origin_coords = geocode(constraints.origin)
-    if not origin_coords:
-        raise ValueError(f"Could not geocode origin: {constraints.origin!r}")
-    origin_lat, origin_lon = origin_coords
+    # --- Resolve origin coordinates ---
+    origin_lat: float | None = None
+    origin_lon: float | None = None
+    origin_label: str = "unknown"
+
+    if constraints.origin:
+        if verbose:
+            print(f"Geocoding {constraints.origin!r}...")
+        coords = geocode(constraints.origin)
+        if not coords:
+            raise ValueError(f"Could not geocode origin: {constraints.origin!r}")
+        origin_lat, origin_lon = coords
+        origin_label = constraints.origin
+    elif browser_coords:
+        origin_lat, origin_lon = browser_coords
+        origin_label = f"{origin_lat:.3f},{origin_lon:.3f}"
+        if verbose:
+            print(f"Using browser location: {origin_label}")
 
     if on_progress:
-        on_progress("geocoded", {"origin": constraints.origin})
+        on_progress("geocoded", {"origin": origin_label if origin_lat is not None else None})
 
     # First pass: broad filter without drive times to get geocoding targets
     pre_candidates = filter_canyons(
@@ -284,13 +306,14 @@ def run_planner(
     if on_progress:
         on_progress("candidates", {"count": len(pre_candidates)})
 
-    if verbose:
-        print(f"Calculating drive times for {len(pre_candidates)} candidates...")
     drive_times: dict[str, float] = {}
-    for canyon in pre_candidates:
-        dt = get_drive_time_hours(origin_lat, origin_lon, canyon.trailhead_lat, canyon.trailhead_lon)
-        if dt is not None:
-            drive_times[canyon.name] = dt
+    if origin_lat is not None and origin_lon is not None:
+        if verbose:
+            print(f"Calculating drive times for {len(pre_candidates)} candidates...")
+        for canyon in pre_candidates:
+            dt = get_drive_time_hours(origin_lat, origin_lon, canyon.trailhead_lat, canyon.trailhead_lon)
+            if dt is not None:
+                drive_times[canyon.name] = dt
 
     if on_progress:
         on_progress("drive_times", {})
@@ -313,10 +336,12 @@ def run_planner(
         on_progress("ranked", {"count": len(candidates), "semantic": filter_result.semantic_used})
 
     if not candidates:
-        raise ValueError(
-            f"No canyons within {MAX_DRIVE_HOURS}hr drive of {constraints.origin}. "
-            "Try a different origin."
-        )
+        if origin_lat is not None:
+            raise ValueError(
+                f"No canyons within {MAX_DRIVE_HOURS}hr drive of {origin_label}. "
+                "Try a different origin."
+            )
+        raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
 
     if verbose:
         print("Fetching NWS flash flood alerts...")

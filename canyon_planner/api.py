@@ -80,13 +80,16 @@ app.add_middleware(
 
 class PlanRequest(BaseModel):
     """
-    Body of POST /plan.
+    Body of POST /plan and POST /plan/stream.
 
-    We accept the raw natural-language prompt rather than pre-parsed
-    constraints — this keeps the API surface simple and lets the LLM
-    parsing step happen server-side, the same way the CLI works.
+    prompt is the only required field. origin_lat/origin_lon are the browser's
+    geolocation coordinates — sent when the user has granted location permission
+    and no origin is mentioned in the prompt. Used as a fallback for drive-time
+    calculation; ignored if Haiku extracts an origin from the prompt text.
     """
     prompt: str
+    origin_lat: float | None = None
+    origin_lon: float | None = None
 
 
 # PlannerResponse (from models.py) is already a Pydantic BaseModel, so
@@ -125,10 +128,17 @@ async def plan(request: PlanRequest) -> PlannerResponse:
         # Step 1: parse natural language into structured UserConstraints.
         # This is a fast (~1s) Haiku call.
         constraints = await asyncio.to_thread(parse_constraints_from_prompt, request.prompt)
+        browser_coords = (
+            (request.origin_lat, request.origin_lon)
+            if request.origin_lat is not None and request.origin_lon is not None
+            else None
+        )
 
         # Step 2: run the full agentic planning loop.
         # This is the slow part (30–90s) — it researches each canyon.
-        result = await asyncio.to_thread(run_planner, constraints, False, request.prompt)
+        result = await asyncio.to_thread(
+            run_planner, constraints, False, request.prompt, None, browser_coords
+        )
 
         return result
 
@@ -157,6 +167,12 @@ async def plan_stream(request: PlanRequest) -> StreamingResponse:
     """
     q: queue.Queue = queue.Queue()
 
+    browser_coords = (
+        (request.origin_lat, request.origin_lon)
+        if request.origin_lat is not None and request.origin_lon is not None
+        else None
+    )
+
     def _run() -> None:
         # Runs in a daemon thread. Pushes (kind, payload) tuples into the queue.
         try:
@@ -167,6 +183,7 @@ async def plan_stream(request: PlanRequest) -> StreamingResponse:
                 False,
                 request.prompt,
                 on_progress=lambda stage, data: q.put(("progress", {"stage": stage, **data})),
+                browser_coords=browser_coords,
             )
             q.put(("result", result.model_dump(mode="json")))
         except Exception as e:
