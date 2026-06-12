@@ -19,7 +19,10 @@ Anthropic client throughout.
 from __future__ import annotations
 
 import asyncio
+import json as _json
 import logging
+import queue
+import threading
 
 import uvicorn
 from dotenv import load_dotenv
@@ -40,6 +43,7 @@ _pkg_log.addHandler(logging.StreamHandler())
 _pkg_log.propagate = False
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from .models import PlannerResponse
@@ -133,6 +137,62 @@ async def plan(request: PlanRequest) -> PlannerResponse:
         # or "no canyons match constraints". 422 Unprocessable Entity is the right
         # HTTP status — the request was well-formed but semantically invalid.
         raise HTTPException(status_code=422, detail=str(e))
+
+
+@app.post("/plan/stream")
+async def plan_stream(request: PlanRequest) -> StreamingResponse:
+    """
+    SSE (Server-Sent Events) variant of /plan. Emits live progress updates as
+    the planning loop runs so the browser can show status without polling.
+
+    Why threads + a queue?
+    run_planner() is synchronous and long-running. We spin it off into a daemon
+    thread and use a queue to relay progress events back to the async generator
+    that drives the StreamingResponse. asyncio.to_thread (q.get, timeout=…) keeps
+    the event loop unblocked while waiting for the next event.
+
+    SSE frame format:
+        event: <kind>\ndata: <json>\n\n
+    kinds: "progress" (status update), "result" (final payload), "error"
+    """
+    q: queue.Queue = queue.Queue()
+
+    def _run() -> None:
+        # Runs in a daemon thread. Pushes (kind, payload) tuples into the queue.
+        try:
+            constraints = parse_constraints_from_prompt(request.prompt)
+            q.put(("progress", {"stage": "parsed", "constraints": constraints.model_dump()}))
+            result = run_planner(
+                constraints,
+                False,
+                request.prompt,
+                on_progress=lambda stage, data: q.put(("progress", {"stage": stage, **data})),
+            )
+            q.put(("result", result.model_dump(mode="json")))
+        except Exception as e:
+            q.put(("error", {"message": str(e)}))
+
+    threading.Thread(target=_run, daemon=True).start()
+
+    async def generate():
+        # Reads events from the queue and yields SSE frames until the thread
+        # signals completion (result or error). Timeout of 120s guards against
+        # a hung thread leaving the connection open indefinitely.
+        while True:
+            try:
+                kind, payload = await asyncio.to_thread(q.get, timeout=120)
+                yield f"event: {kind}\ndata: {_json.dumps(payload)}\n\n"
+                if kind in ("result", "error"):
+                    break
+            except Exception:
+                yield 'event: error\ndata: {"message": "timeout"}\n\n'
+                break
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 # ---------------------------------------------------------------------------
