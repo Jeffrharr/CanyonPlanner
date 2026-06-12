@@ -234,6 +234,18 @@ This keeps re-runs clean without requiring diff logic on the catalog.
 
 ---
 
+## `rationale` is agent-generated and query-specific
+
+**Decision:** `CanyonRecommendation.rationale` is an `Optional[str]` field populated by the agent, not derived from any fixed formula or post-processing step. It is a 1–2 sentence explanation of why the canyon fits (or doesn't fit) the user's specific request — referencing the user's stated constraints (experience level, duration, origin, pothole preference) and the canyon's concrete strengths or disqualifiers.
+
+**Distinct from `description`**: `description` answers "what is this canyon?" (general prose about character and highlights). `rationale` answers "why this canyon for your trip?" (personalized fit assessment). The agent is instructed not to repeat description content in the rationale.
+
+**Optional for backward compatibility**: Existing cached results that predate this field deserialize cleanly with `rationale=None`. The frontend renders it conditionally — absent rationale simply omits the italic line rather than erroring.
+
+**Not a replacement for `caveats`**: `caveats` carries safety warnings and hard disqualifiers (R-rated, stale conditions). `rationale` carries positive fit reasoning. Both can be present simultaneously.
+
+---
+
 ## `low_confidence` is computed by Python, not produced by the LLM
 
 **Decision:** `EvalResult.low_confidence` is set by a Pydantic `model_validator` from the four integer scores, not requested from the LLM.

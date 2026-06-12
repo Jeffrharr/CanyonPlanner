@@ -124,6 +124,11 @@ function CanyonCard({ rec }: CanyonCardProps) {
       {/* Description */}
       <p className="mt-2 text-sm text-slate-600">{rec.description}</p>
 
+      {/* Rationale — why this canyon fits this specific request */}
+      {rec.rationale && (
+        <p className="mt-1.5 text-sm italic text-slate-500">{rec.rationale}</p>
+      )}
+
       {/* Stats row — a grid of quick-read facts */}
       <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-1 text-sm">
         <Stat label="Drive"       value={rec.drive_time_hours != null ? `${rec.drive_time_hours}hr` : 'unknown'} />

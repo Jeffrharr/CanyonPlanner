@@ -43,6 +43,7 @@ export interface CanyonRecommendation {
   conditions_age_days: number | null
   recommended: boolean
   caveats: string[]
+  rationale: string | null
   canyoneeringusa_url: string | null
   roadtripwithryan_url: string | null
   ropewiki_url: string | null

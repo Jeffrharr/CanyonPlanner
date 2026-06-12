@@ -94,6 +94,7 @@ After completing ALL research, output a single JSON code block (no other text af
       "conditions_age_days": 9,
       "recommended": true,
       "caveats": [],
+      "rationale": "Fits your intermediate skill level and 6-hour window — the technical 2B rating means a bit of stemming but no serious rappels. Recent conditions and low flash flood risk make this weekend a clean go.",
       "canyoneeringusa_url": "https://canyoneeringusa.com/utah/san-rafael-swell/little-wild-horse/",
       "roadtripwithryan_url": "https://www.roadtripwithryan.com/go-do-this/p/little-wild-horse",
       "ropewiki_url": null
@@ -120,6 +121,7 @@ After completing ALL research, output a single JSON code block (no other text af
 - **Early stop:** Once you have the requested number of `recommended=true` canyons, output JSON immediately — do not research remaining candidates
 - Include all canyons you have researched (recommended or not); omit any candidates you never researched
 - Order: recommended canyons first (sorted by conditions recency), then not-recommended
+- `rationale`: 1–2 sentences explaining why this canyon fits (or doesn't fit) the user's specific request. Reference the user's stated constraints (experience level, duration, origin, pothole preference, dates) and this canyon's concrete strengths or disqualifiers. Do not repeat the description — focus on fit, not facts.
 """
 
 
