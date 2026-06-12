@@ -31,8 +31,8 @@ export interface CanyonRecommendation {
   drive_time_hours: number | null
   duration_hours: number
   technical_rating: string
-  num_drops: number
-  max_rappel_ft: number
+  num_drops: number | null
+  max_rappel_ft: number | null
   danger_rating: DangerRating | null
   pothole: boolean
   permit_required: boolean

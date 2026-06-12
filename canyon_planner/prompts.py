@@ -183,7 +183,13 @@ def build_user_message(
         )
         spec = cached_specs.get(c.name)
         if spec:
-            drops = f"{spec['num_drops']} rappels, max {spec['max_rappel_ft']}ft" if spec["num_drops"] else "no rappels"
+            nd, mr = spec.get("num_drops"), spec.get("max_rappel_ft")
+            if nd is None:
+                drops = f"rappels unknown (max {mr}ft)" if mr else "rappels unknown"
+            elif nd == 0:
+                drops = "no rappels"
+            else:
+                drops = f"{nd} rappels, max {mr}ft" if mr is not None else f"{nd} rappels, max unknown"
             danger = f", **{spec['danger_rating']}-RATED**" if spec.get("danger_rating") else ""
             cu_url = spec.get("canyoneeringusa_url") or "null"
             rw_url = spec.get("ropewiki_url") or "null"

@@ -170,10 +170,13 @@ function CanyonCard({ rec }: CanyonCardProps) {
         <Stat label="Drive"       value={rec.drive_time_hours != null ? `${rec.drive_time_hours}hr` : 'unknown'} />
         <Stat label="Duration"    value={`~${rec.duration_hours}hr`} />
         <Stat label="Rating"      value={rec.technical_rating} />
-        <Stat label="Rappels"     value={rec.num_drops === 0
-          ? 'none'
-          : `${rec.num_drops} (max ${rec.max_rappel_ft}ft)`}
-        />
+        <Stat label="Rappels"     value={
+          rec.num_drops === null
+            ? (rec.max_rappel_ft != null ? `unknown (max ${rec.max_rappel_ft}ft)` : 'unknown')
+            : rec.num_drops === 0
+              ? 'none'
+              : `${rec.num_drops} (max ${rec.max_rappel_ft != null ? rec.max_rappel_ft + 'ft' : 'unknown'})`
+        } />
         <Stat label="Potholes"    value={rec.pothole ? 'yes' : 'no'} />
         <Stat label="Permit"      value={rec.permit_required ? 'required' : 'none'} />
         {rec.danger_rating &&

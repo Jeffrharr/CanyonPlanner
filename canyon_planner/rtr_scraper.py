@@ -123,19 +123,20 @@ def _is_technical(overview: dict[str, str]) -> bool:
     return bool(re.match(r"[1-5][ABC]", overview.get("RATING", "").strip()))
 
 
-def _parse_rappels(rappels_str: str) -> tuple[int, int]:
+def _parse_rappels(rappels_str: str) -> tuple[int | None, int | None]:
     """Parse RTR's RAPPELS field into (num_drops, max_rappel_ft).
 
-    Handles two formats:
-      "3 to 25 m ( 83 ft. )"   → (3, 83)   — count given explicitly
-      "Up to 15 m ( 50 ft. )"  → (0, 50)   — count not given
-    Returns (0, 0) when the string doesn't match either pattern.
+    Returns None for any value that can't be determined from the string:
+      "3 to 25 m ( 83 ft. )"   → (3, 83)    — count and max both known
+      "2+ to 16 m ( 53 ft. )"  → (2, 53)    — N+ treated as minimum count N
+      "Up to 15 m ( 50 ft. )"  → (None, 50) — max known, count not given
+      "" or no match            → (None, None)
     """
     count_match = re.match(r"(\d+)\+?\s*to", rappels_str.strip(), re.IGNORECASE)
-    num_drops = int(count_match.group(1)) if count_match else 0
+    num_drops: int | None = int(count_match.group(1)) if count_match else None
 
     ft_match = re.search(r"(\d+)\s*ft", rappels_str, re.IGNORECASE)
-    max_rappel_ft = int(ft_match.group(1)) if ft_match else 0
+    max_rappel_ft: int | None = int(ft_match.group(1)) if ft_match else None
 
     return num_drops, max_rappel_ft
 

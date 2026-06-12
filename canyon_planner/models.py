@@ -63,8 +63,8 @@ class CanyonRecommendation(BaseModel):
     drive_time_hours: Optional[float]
     duration_hours: float
     technical_rating: str  # free-form ACA format, e.g. "2B", "3C IV" — not a fixed set
-    num_drops: int
-    max_rappel_ft: int
+    num_drops: Optional[int] = None      # None = unknown (RTR "Up to" format or no data)
+    max_rappel_ft: Optional[int] = None  # None = unknown
     danger_rating: Optional[DangerRating]
     pothole: bool
     permit_required: bool
