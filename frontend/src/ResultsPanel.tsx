@@ -15,7 +15,7 @@
  */
 
 import { useState } from 'react'
-import type { CanyonRecommendation, EvalResult, PlannerResponse } from './types'
+import type { CanyonRecommendation, EvalResult, PlannerResponse, RecommendationRating } from './types'
 
 // ---------------------------------------------------------------------------
 // Props types
@@ -29,6 +29,51 @@ interface ResultsPanelProps {
 
 interface CanyonCardProps {
   rec: CanyonRecommendation
+}
+
+// ---------------------------------------------------------------------------
+// Recommendation helpers — badge and card style for each of the 4 tiers
+// ---------------------------------------------------------------------------
+
+function ratingGroup(rec: CanyonRecommendation): 'top' | 'consider' | 'not' {
+  // Determines which display section a card belongs to.
+  // Legacy cached results (recommendation=null) fall back to the recommended bool.
+  if (rec.recommendation === 'somewhat_recommended') return 'consider'
+  if (rec.recommendation === 'not_recommended') return 'not'
+  if (rec.recommendation === 'highly_recommended' || rec.recommendation === 'recommended') return 'top'
+  return rec.recommended ? 'top' : 'not'
+}
+
+function cardStyle(rating: RecommendationRating | null, recommended: boolean): string {
+  switch (rating) {
+    case 'highly_recommended':   return 'bg-white border-green-200 shadow-sm'
+    case 'recommended':          return 'bg-white border-slate-200 shadow-sm'
+    case 'somewhat_recommended': return 'bg-amber-50 border-amber-100'
+    case 'not_recommended':      return 'bg-slate-50 border-slate-200 opacity-75'
+    default:
+      // Legacy cached result
+      return recommended
+        ? 'bg-white border-slate-200 shadow-sm'
+        : 'bg-slate-50 border-slate-200 opacity-75'
+  }
+}
+
+function RecommendationBadge({ rating, recommended }: { rating: RecommendationRating | null; recommended: boolean }) {
+  const base = 'shrink-0 text-xs font-medium px-2 py-1 rounded-full'
+  switch (rating) {
+    case 'highly_recommended':
+      return <span className={`${base} bg-green-600 text-white`}>★ Highly Recommended</span>
+    case 'recommended':
+      return <span className={`${base} bg-green-100 text-green-800`}>✓ Recommended</span>
+    case 'somewhat_recommended':
+      return <span className={`${base} bg-amber-100 text-amber-800`}>~ Worth Considering</span>
+    case 'not_recommended':
+      return <span className={`${base} bg-slate-100 text-slate-600`}>Not Recommended</span>
+    default:
+      return recommended
+        ? <span className={`${base} bg-green-100 text-green-800`}>✓ Recommended</span>
+        : <span className={`${base} bg-slate-100 text-slate-600`}>Not Recommended</span>
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -101,10 +146,7 @@ function CanyonCard({ rec }: CanyonCardProps) {
   }
 
   return (
-    <div className={`rounded-xl border p-5 ${rec.recommended
-      ? 'bg-white border-slate-200 shadow-sm'
-      : 'bg-slate-50 border-slate-200 opacity-75'}`}
-    >
+    <div className={`rounded-xl border p-5 ${cardStyle(rec.recommendation, rec.recommended)}`}>
       {/* Canyon name + region */}
       <div className="flex items-start justify-between gap-4">
         <div>
@@ -112,13 +154,7 @@ function CanyonCard({ rec }: CanyonCardProps) {
           <p className="text-sm text-slate-500">{rec.region}</p>
         </div>
 
-        {/* Recommended badge */}
-        {rec.recommended
-          ? <span className="shrink-0 text-xs font-medium px-2 py-1 rounded-full
-                             bg-green-100 text-green-800">✓ Recommended</span>
-          : <span className="shrink-0 text-xs font-medium px-2 py-1 rounded-full
-                             bg-slate-100 text-slate-600">Not recommended</span>
-        }
+        <RecommendationBadge rating={rec.recommendation} recommended={rec.recommended} />
       </div>
 
       {/* Description */}
@@ -221,29 +257,40 @@ function Stat({ label, value, danger = false }: { label: string; value: string; 
 // ---------------------------------------------------------------------------
 
 export function ResultsPanel({ response }: ResultsPanelProps) {
-  const recommended = response.recommendations.filter(r => r.recommended)
-  const notRecommended = response.recommendations.filter(r => !r.recommended)
+  const top = response.recommendations.filter(r => ratingGroup(r) === 'top')
+  const consider = response.recommendations.filter(r => ratingGroup(r) === 'consider')
+  const skip = response.recommendations.filter(r => ratingGroup(r) === 'not')
 
   return (
     <div className="mt-8 space-y-4">
       <p className="text-sm text-slate-500">
-        {recommended.length} recommended · {notRecommended.length} not recommended
+        {top.length} recommended · {consider.length > 0 ? `${consider.length} worth considering · ` : ''}{skip.length} not recommended
       </p>
 
-      {/* Recommended canyons first */}
-      {recommended.map(rec => (
+      {/* Top-tier canyons — highly recommended + recommended */}
+      {top.map(rec => (
         <CanyonCard key={rec.canyon} rec={rec} />
       ))}
 
-      {/* Not-recommended canyons, collapsed visually */}
-      {notRecommended.length > 0 && (
+      {/* Worth Considering — somewhat_recommended */}
+      {consider.length > 0 && (
         <>
-          {/* The <> </> is a React Fragment — a way to wrap multiple elements
-              without adding an extra div to the DOM. */}
+          <p className="text-xs font-medium text-amber-500 uppercase tracking-wide mt-6">
+            Worth Considering
+          </p>
+          {consider.map(rec => (
+            <CanyonCard key={rec.canyon} rec={rec} />
+          ))}
+        </>
+      )}
+
+      {/* Not-recommended canyons, collapsed visually */}
+      {skip.length > 0 && (
+        <>
           <p className="text-xs font-medium text-slate-400 uppercase tracking-wide mt-6">
             Also researched — not recommended
           </p>
-          {notRecommended.map(rec => (
+          {skip.map(rec => (
             <CanyonCard key={rec.canyon} rec={rec} />
           ))}
         </>

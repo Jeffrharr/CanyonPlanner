@@ -12,7 +12,7 @@ from langsmith.wrappers import wrap_anthropic
 from . import cache as spec_cache
 from .catalog import filter_canyons, hybrid_filter_canyons, search_catalog
 from .evaluator import evaluate_response
-from .models import CanyonRecommendation, PlannerResponse, UserConstraints
+from .models import CanyonRecommendation, PlannerResponse, RecommendationRating, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
 from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
 
@@ -140,14 +140,40 @@ def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
     recs = []
     for r in data.get("recommendations", []):
         age = r.get("conditions_age_days")
-        # Null out ages that are clearly miscalculated (negative or impossibly large)
+        caveats: list[str] = r.get("caveats") or []
+
+        # Guard against miscalculated ages: negative or impossibly large (> 2 years)
+        # are zeroed out as arithmetic errors, distinct from the > 60 staleness rule.
         if age is not None and (age < 0 or age > 730):
             r["conditions_age_days"] = None
-            r["recommended"] = False
-            caveats = r.get("caveats", [])
+            age = None
             if not any("stale" in c.lower() for c in caveats):
                 caveats.append("Conditions data age could not be verified — treat as stale")
             r["caveats"] = caveats
+
+        # Derive recommended bool from the 4-tier recommendation field when present.
+        # Falls back to the legacy bool field for responses from older prompts.
+        rating = r.get("recommendation")
+        if rating:
+            r["recommended"] = (rating != "not_recommended")
+        elif "recommended" not in r:
+            r["recommended"] = False
+
+        # Hard cutoffs — override the agent's tier regardless of score.
+        # These are absolute safety rules, not quality judgments.
+        if r.get("flash_flood_risk") == "high":
+            r["recommendation"] = "not_recommended"
+            r["recommended"] = False
+        if age is None or (isinstance(age, int) and age > 60):
+            r["recommendation"] = "not_recommended"
+            r["recommended"] = False
+            if isinstance(age, int) and age > 60:
+                if not any("stale" in c.lower() for c in caveats):
+                    caveats.append(
+                        f"Conditions are {age} days old — too stale to recommend; verify independently"
+                    )
+                r["caveats"] = caveats
+
         # Normalize danger_rating: Claude sometimes emits "R-" or "X-rated" instead of "R"/"X"
         dr = r.get("danger_rating")
         if isinstance(dr, str):
@@ -166,6 +192,63 @@ def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
         flash_flood_outlook_url=data.get("flash_flood_outlook_url"),
         generated_at=datetime.now(timezone.utc),
     )
+
+
+_EVAL_WEIGHTS: dict[str, float] = {
+    "recency": 0.30,              # freshness of conditions — primary safety signal
+    "conditions_grounding": 0.25, # are summaries sourced from real trip reports?
+    "constraint_adherence": 0.25, # does it match the user's experience/duration/drive?
+    "recommendation_coherence": 0.20,  # is the tier logical given the data?
+}
+
+
+def _apply_eval_weights(result: PlannerResponse) -> PlannerResponse:
+    """Adjust recommendation tiers using weighted evaluator scores.
+
+    Runs after evaluate_response(). For each canyon that has an eval result and a
+    passing recommendation (not already "not_recommended" from a hard cutoff), computes
+    a weighted quality score and maps it to a tier:
+      ≥ 8.0 → highly_recommended
+      6.0–7.9 → recommended
+      4.0–5.9 → somewhat_recommended
+      < 4.0  → not_recommended
+
+    Canyons at "not_recommended" from hard cutoffs are never upgraded.
+    Canyons with eval=None (evaluator failed) are left unchanged.
+    """
+    updated_recs = []
+    for rec in result.recommendations:
+        if rec.eval is None or rec.recommendation is None or rec.recommendation == "not_recommended":
+            updated_recs.append(rec)
+            continue
+
+        score = sum(
+            getattr(rec.eval, dim) * w
+            for dim, w in _EVAL_WEIGHTS.items()
+        )
+
+        if score >= 8.0:
+            tier: RecommendationRating = "highly_recommended"
+        elif score >= 6.0:
+            tier = "recommended"
+        elif score >= 4.0:
+            tier = "somewhat_recommended"
+        else:
+            tier = "not_recommended"
+
+        updated_recs.append(rec.model_copy(update={
+            "recommendation": tier,
+            "recommended": tier != "not_recommended",
+        }))
+        logger.debug(
+            "%s: eval score %.2f → %s (was %s)", rec.canyon, score, tier, rec.recommendation
+        )
+
+    logger.info(
+        "Eval weights applied — tiers: %s",
+        {r.canyon: r.recommendation for r in updated_recs},
+    )
+    return result.model_copy(update={"recommendations": updated_recs})
 
 
 _CONSTRAINT_SYSTEM = """\
@@ -431,6 +514,9 @@ def run_planner(
             # Post-run quality scoring — a single Haiku call that scores each recommendation
             # on 4 dimensions and appends a caveat for low-confidence results. Never raises.
             result = evaluate_response(result, constraints, prompt=prompt, client=client)
+            # Adjust recommendation tiers using weighted evaluator scores. Never raises —
+            # canyons with eval=None or hard-cutoff "not_recommended" are left unchanged.
+            result = _apply_eval_weights(result)
             return result
 
         if response.stop_reason == "tool_use":

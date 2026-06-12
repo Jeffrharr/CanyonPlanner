@@ -11,6 +11,7 @@ from pydantic import BaseModel, model_validator
 ExperienceLevel = Literal["beginner", "intermediate", "expert"]
 DangerRating = Literal["R", "X"]
 FlashFloodRisk = Literal["low", "moderate", "high", "unknown"]
+RecommendationRating = Literal["highly_recommended", "recommended", "somewhat_recommended", "not_recommended"]
 
 
 class EvalResult(BaseModel):
@@ -73,7 +74,8 @@ class CanyonRecommendation(BaseModel):
     conditions_summary: str
     conditions_source: str
     conditions_age_days: Optional[int]
-    recommended: bool
+    recommended: bool                              # True when recommendation != "not_recommended"
+    recommendation: Optional[RecommendationRating] = None  # None for pre-migration cached results
     caveats: list[str]
     rationale: Optional[str] = None  # 1–2 sentences: why this canyon fits this specific request
     canyoneeringusa_url: Optional[str] = None

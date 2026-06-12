@@ -47,7 +47,7 @@ Score each recommendation on exactly these four dimensions (integers 0–10):
   recency               — How fresh are the conditions data?
                           (10 = <7 days, 7 = ~14 days, 5 = ~30 days,
                            2 = >60 days, 0 = unknown/null)
-  recommendation_coherence — Does the recommended field and caveats list make
+  recommendation_coherence — Does the recommendation tier and caveats list make
                               logical sense given the data presented?
 
 Reply with ONLY a JSON object — no prose, no markdown fences:
@@ -99,7 +99,7 @@ def evaluate_response(
             "conditions_summary": r.conditions_summary,
             "conditions_source": r.conditions_source,
             "conditions_age_days": r.conditions_age_days,
-            "recommended": r.recommended,
+            "recommendation": r.recommendation,
             "caveats": r.caveats,
         }
         for r in response.recommendations

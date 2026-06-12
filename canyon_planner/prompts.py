@@ -92,7 +92,7 @@ After completing ALL research, output a single JSON code block (no other text af
       "conditions_summary": "Potholes knee-deep as of May 15. Dry approach road.",
       "conditions_source": "RoadTrip Ryan, May 15 2026",
       "conditions_age_days": 9,
-      "recommended": true,
+      "recommendation": "highly_recommended",
       "caveats": [],
       "rationale": "Fits your intermediate skill level and 6-hour window — the technical 2B rating means a bit of stemming but no serious rappels. Recent conditions and low flash flood risk make this weekend a clean go.",
       "canyoneeringusa_url": "https://canyoneeringusa.com/utah/san-rafael-swell/little-wild-horse/",
@@ -109,19 +109,28 @@ After completing ALL research, output a single JSON code block (no other text af
 ## Rules
 
 - `flash_flood_risk`: `"low"` | `"moderate"` | `"high"` | `"unknown"`
-- Set `recommended=false` if `flash_flood_risk` is `"high"`
-- Set `recommended=false` if `conditions_age_days` is null or > 14 (conditions must be within the past 2 weeks to recommend)
-- Set `recommended=false` if `danger_rating` is `"R"` or `"X"` and the experience level list includes `"beginner"` or `"intermediate"` but not `"expert"` (i.e., no expert in party)
+- `recommendation`: one of `"highly_recommended"` | `"recommended"` | `"somewhat_recommended"` | `"not_recommended"`
+  - `"highly_recommended"`: conditions ≤ 7 days old, flash flood low, all constraints met, no safety flags
+  - `"recommended"`: conditions 8–30 days old, flash flood low or moderate, no hard disqualifiers
+  - `"somewhat_recommended"`: conditions 31–60 days old, OR moderate flash flood with concerns,
+    OR R/X rated but party has expert
+  - `"not_recommended"`: conditions null or > 60 days, OR flash flood high, OR R/X without expert
+  Note: your initial tier will be adjusted by a post-run quality evaluator — err on the generous side
+  within the guidelines above
 - Always add a caveat for R/X-rated canyons even if the party is expert level
 - `permit_available` is always `null` (V1 — permit checking not yet implemented)
 - `duration_hours` = the canyon's typical midpoint duration
 - `drive_time_hours` = use the pre-calculated value provided; do not estimate
 - If no trip report found within 90 days: set `conditions_summary` = "No recent reports found",
-  `conditions_source` = "web search", `conditions_age_days` = null, `recommended` = false
-- **Early stop:** Once you have the requested number of `recommended=true` canyons, output JSON immediately — do not research remaining candidates
-- Include all canyons you have researched (recommended or not); omit any candidates you never researched
-- Order: recommended canyons first (sorted by conditions recency), then not-recommended
-- `rationale`: 1–2 sentences explaining why this canyon fits (or doesn't fit) the user's specific request. Reference the user's stated constraints (experience level, duration, origin, pothole preference, dates) and this canyon's concrete strengths or disqualifiers. Do not repeat the description — focus on fit, not facts.
+  `conditions_source` = "web search", `conditions_age_days` = null, `recommendation` = `"not_recommended"`
+- **Early stop:** Once you have the requested number of `recommended` or better canyons, output JSON
+  immediately — do not research remaining candidates
+- Include all canyons you have researched; omit any candidates you never researched
+- Order: higher-tier canyons first (highly_recommended → recommended → somewhat_recommended → not_recommended),
+  within each tier sorted by conditions recency
+- `rationale`: 1–2 sentences explaining why this canyon fits (or doesn't fit) the user's specific request.
+  Reference the user's stated constraints (experience level, duration, origin, pothole preference, dates)
+  and this canyon's concrete strengths or disqualifiers. Do not repeat the description — focus on fit, not facts.
 """
 
 

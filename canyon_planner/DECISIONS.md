@@ -234,6 +234,27 @@ This keeps re-runs clean without requiring diff logic on the catalog.
 
 ---
 
+## 4-tier recommendation rating weighted by evaluator scores
+
+**Decision:** `CanyonRecommendation.recommendation` is a `Literal["highly_recommended", "recommended", "somewhat_recommended", "not_recommended"]` field that replaces the binary `recommended: bool` as the primary quality signal. `recommended: bool` is retained as a derived field (`True` when `recommendation != "not_recommended"`) for backward compatibility and section grouping.
+
+**Two-phase tier assignment:**
+1. The agent produces an initial tier based on soft guidelines in the system prompt (conditions freshness thresholds: ≤7 days → `highly_recommended`, 8–30 → `recommended`, 31–60 → `somewhat_recommended`, null or > 60 → `not_recommended`).
+2. `_apply_eval_weights()` in `orchestrator.py` runs after the evaluator and adjusts the tier using a weighted average of the four `EvalResult` dimensions:
+   - `recency` × 0.30, `conditions_grounding` × 0.25, `constraint_adherence` × 0.25, `recommendation_coherence` × 0.20
+   - Score ≥ 8.0 → `highly_recommended`; 6.0–7.9 → `recommended`; 4.0–5.9 → `somewhat_recommended`; < 4.0 → `not_recommended`
+
+**Hard cutoffs (Python-enforced, never overridden by evaluator scores):**
+- Flash flood risk `"high"` → `not_recommended`
+- `conditions_age_days` null, > 60, or impossible (< 0 or > 730) → `not_recommended`
+- (R/X without expert is enforced via the agent prompt, not Python)
+
+**Why keep `recommended: bool`?** Existing localStorage-cached results have `recommendation=null` and `recommended: bool`. The frontend badge component falls back to the bool for these results, avoiding a breaking change for users with cached data.
+
+**Frontend display:** 3 sections — "Recommended" (highly + regular), "Worth Considering" (somewhat), "Not Recommended". Cards get tier-appropriate borders and badge colours.
+
+---
+
 ## `rationale` is agent-generated and query-specific
 
 **Decision:** `CanyonRecommendation.rationale` is an `Optional[str]` field populated by the agent, not derived from any fixed formula or post-processing step. It is a 1–2 sentence explanation of why the canyon fits (or doesn't fit) the user's specific request — referencing the user's stated constraints (experience level, duration, origin, pothole preference) and the canyon's concrete strengths or disqualifiers.

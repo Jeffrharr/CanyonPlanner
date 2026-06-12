@@ -13,6 +13,7 @@
 export type DangerRating = 'R' | 'X'
 export type FlashFloodRisk = 'low' | 'moderate' | 'high' | 'unknown'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'expert'
+export type RecommendationRating = 'highly_recommended' | 'recommended' | 'somewhat_recommended' | 'not_recommended'
 
 export interface EvalResult {
   constraint_adherence: number   // 0-10
@@ -42,6 +43,7 @@ export interface CanyonRecommendation {
   conditions_source: string
   conditions_age_days: number | null
   recommended: boolean
+  recommendation: RecommendationRating | null
   caveats: string[]
   rationale: string | null
   canyoneeringusa_url: string | null
