@@ -131,7 +131,7 @@ def _parse_rappels(rappels_str: str) -> tuple[int, int]:
       "Up to 15 m ( 50 ft. )"  → (0, 50)   — count not given
     Returns (0, 0) when the string doesn't match either pattern.
     """
-    count_match = re.match(r"(\d+)\s*to", rappels_str.strip(), re.IGNORECASE)
+    count_match = re.match(r"(\d+)\+?\s*to", rappels_str.strip(), re.IGNORECASE)
     num_drops = int(count_match.group(1)) if count_match else 0
 
     ft_match = re.search(r"(\d+)\s*ft", rappels_str, re.IGNORECASE)
