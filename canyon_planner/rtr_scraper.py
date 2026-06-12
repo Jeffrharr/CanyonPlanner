@@ -290,6 +290,12 @@ def _parse_trip_page(url: str, region_name: str) -> tuple[dict | None, dict | No
     experience_level = _infer_experience(overview, soup, description)
     typical_duration_hours = _parse_duration(overview.get("LENGTH", ""))
     num_drops, max_rappel_ft = _parse_rappels(overview.get("RAPPELS", ""))
+    if num_drops is None and max_rappel_ft is not None:
+        logger.warning(
+            "Data inconsistency for %r: max_rappel_ft=%s but num_drops unknown — "
+            "RAPPELS field was %r. Check source page.",
+            url, max_rappel_ft, overview.get("RAPPELS", ""),
+        )
     flashflood_text = overview.get("FLASHFLOOD", "")
     water_text = overview.get("WATER", "")
 

@@ -21,13 +21,18 @@ def test_parse_rappels_standard():
     assert _parse_rappels("3 to 25 m ( 83 ft. )") == (3, 83)
 
 
-def test_parse_rappels_n_plus(  ):
+def test_parse_rappels_n_plus():
     """'N+ to X m (Y ft.)' format (Shenanigans-style) returns (N, Y), not (0, Y)."""
     assert _parse_rappels("2+ to 16 m ( 53 ft. )") == (2, 53)
 
 
 def test_parse_rappels_up_to():
-    """'Up to X m (Y ft.)' returns (None, Y) — max known but count unspecified."""
+    """'Up to X m (Y ft.)' returns (None, Y) — max known but count unspecified.
+
+    This is an inconsistent state: max_rappel_ft is known but num_drops is not.
+    The calling code in _parse_trip_page logs a WARNING for this case so it can
+    be manually reviewed against the source page.
+    """
     num_drops, max_rappel_ft = _parse_rappels("Up to 15 m ( 50 ft. )")
     assert num_drops is None
     assert max_rappel_ft == 50
