@@ -14,6 +14,13 @@ FlashFloodRisk = Literal["low", "moderate", "high", "unknown"]
 RecommendationRating = Literal["highly_recommended", "recommended", "somewhat_recommended", "not_recommended"]
 
 
+class ConditionsReport(BaseModel):
+    """A single trip report entry — one of up to 3 recent sources collected by the agent."""
+    date: str         # human-readable date string, e.g. "May 15 2026" or "2026-05-15"
+    source: str       # e.g. "RoadTrip Ryan" or "Ropewiki"
+    summary: str      # one sentence from that specific report
+
+
 class EvalResult(BaseModel):
     """Quality scores for a single canyon recommendation, produced by a post-run LLM evaluator.
 
@@ -45,9 +52,12 @@ class EvalResult(BaseModel):
 class UserConstraints(BaseModel):
     # experience is an explicit allowlist, not a ceiling — ["intermediate"] excludes beginners,
     # ["intermediate", "expert"] expresses a range. See DECISIONS.md.
+    canyon_name: Optional[str] = None  # non-null when user asked about a specific named canyon
     origin: Optional[str] = None   # None when not mentioned and no browser coords available
     date_range: tuple[str, str]
     max_duration_hours: float
+    duration_explicit: bool = False    # True only when the user stated a specific duration
+    proximity_priority: bool = False   # True when user said "close to", "near", "nearby", etc.
     experience: list[ExperienceLevel]
     group_size: int
     pothole_preference: bool
@@ -63,8 +73,9 @@ class CanyonRecommendation(BaseModel):
     drive_time_hours: Optional[float]
     duration_hours: float
     technical_rating: str  # free-form ACA format, e.g. "2B", "3C IV" — not a fixed set
-    num_drops: Optional[int] = None      # None = unknown (RTR "Up to" format or no data)
-    max_rappel_ft: Optional[int] = None  # None = unknown
+    num_drops: Optional[int] = None          # None = unknown (RTR "Up to" format or no data)
+    max_rappel_ft: Optional[int] = None      # None = unknown
+    num_drops_minimum: bool = False          # True = count is a lower bound (show as "N+"), not exact
     danger_rating: Optional[DangerRating]
     pothole: bool
     permit_required: bool
@@ -74,6 +85,7 @@ class CanyonRecommendation(BaseModel):
     conditions_summary: str
     conditions_source: str
     conditions_age_days: Optional[int]
+    conditions_reports: list[ConditionsReport] = []  # up to 3 individual trip reports
     recommended: bool                              # True when recommendation != "not_recommended"
     recommendation: Optional[RecommendationRating] = None  # None for pre-migration cached results
     caveats: list[str]

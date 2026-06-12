@@ -15,6 +15,12 @@ export type FlashFloodRisk = 'low' | 'moderate' | 'high' | 'unknown'
 export type ExperienceLevel = 'beginner' | 'intermediate' | 'expert'
 export type RecommendationRating = 'highly_recommended' | 'recommended' | 'somewhat_recommended' | 'not_recommended'
 
+export interface ConditionsReport {
+  date: string
+  source: string
+  summary: string
+}
+
 export interface EvalResult {
   constraint_adherence: number   // 0-10
   conditions_grounding: number   // 0-10
@@ -33,6 +39,7 @@ export interface CanyonRecommendation {
   technical_rating: string
   num_drops: number | null
   max_rappel_ft: number | null
+  num_drops_minimum: boolean
   danger_rating: DangerRating | null
   pothole: boolean
   permit_required: boolean
@@ -42,6 +49,7 @@ export interface CanyonRecommendation {
   conditions_summary: string
   conditions_source: string
   conditions_age_days: number | null
+  conditions_reports: ConditionsReport[]
   recommended: boolean
   recommendation: RecommendationRating | null
   caveats: string[]

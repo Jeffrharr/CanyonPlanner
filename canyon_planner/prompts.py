@@ -14,9 +14,13 @@ and produce safety-first, data-driven trip recommendations.
 **`search_catalog(query)`** — Search the local canyon database by name or description.
 Returns spec data, conditions, flash flood risk, and drive time from local caches.
 Use this:
-- **FIRST**, before anything else, when the user asks about a **specific canyon by name**
-  (e.g. "tell me about Leprechaun Canyon" → call `search_catalog("Leprechaun Canyon")` immediately,
-  then research only that canyon — ignore the pre-filtered candidate list)
+- **FIRST**, before anything else, when the user asks about a **specific canyon by name**.
+  Examples that should call `search_catalog` immediately:
+  - "tell me about Leprechaun Canyon" → `search_catalog("Leprechaun Canyon")`
+  - "what are the conditions for Zero Gravity" → `search_catalog("Zero Gravity")`
+  - "how is Shenanigans looking" → `search_catalog("Shenanigans")`
+  - "beta for Pine Creek" → `search_catalog("Pine Creek")`
+  Then research only that canyon — ignore the pre-filtered candidate list.
 - To **find additional canyons** beyond the initial candidates list
 - Before doing web searches — cached data may be sufficient to answer without any web calls
 
@@ -26,7 +30,7 @@ missing, stale (conditions_age_days > 14), or the user needs current trip report
 ## Research Budget
 Be efficient with web calls:
 - **1 search + 1 fetch** per canyon for route specs (canyoneeringusa.com) — **skip if marked ✓ CACHED SPECS**
-- **1 search + 1 fetch** per canyon for conditions (roadtripwithryan.com) — **skip if marked ✓ CACHED CONDITIONS**
+- **Conditions per canyon:** call `get_conditions` once — it fetches RTR + Ropewiki together. If it returns `status: no_urls`, fall back to web_search + web_fetch. Skip entirely if marked ✓ CACHED CONDITIONS
 - **1 search** for the flash flood outlook (shared across all canyons) — **skip per canyon if marked ✓ CACHED FLASH FLOOD**
 - Do not retry failed fetches more than once with a different URL
 
@@ -47,17 +51,25 @@ Effective search: `[canyon name] canyoneeringusa.com` then fetch the result URL.
 If a ropewiki.com page surfaces during your research (in search results or linked from another page),
 record its URL as `ropewiki_url`. Do not make a dedicated search for it — `null` is fine if not found.
 
-### Phase 2 — Conditions (from roadtripwithryan.com and web)
-Search roadtripwithryan.com and the wider web for trip reports from the **last 90 days**
-(last 30 preferred). Extract:
+### Phase 2 — Conditions (RTR + Ropewiki + web)
+Call `get_conditions("[canyon name]")` — fetches Road Trip Ryan and Ropewiki in one call.
+The response headers show which URLs were fetched; record the RTR URL as `roadtripwithryan_url`.
+
+If `get_conditions` returns `{"status": "no_urls", ...}` (no cached URLs for this canyon):
+1. `web_search("[canyon name] site:roadtripwithryan.com")` → fetch the top result → record URL as `roadtripwithryan_url`
+2. `web_search("[canyon name] ropewiki.com")` → fetch top result if found → record URL as `ropewiki_url`
+
+**Web fallback** — only if `get_conditions` + both searches returned nothing useful.
+
+From each source extract:
 - Pothole water depth with the report date ("chest deep as of May 12")
 - Anchor / rigging condition notes
 - Road access conditions (dirt roads, wash crossings)
 - Any hazard flags (high water, rockfall, dangerous fixed lines)
 
+Combine reports from all sources into `conditions_reports` (up to 5, newest first).
+Use the most recent report's date for `conditions_age_days`.
 Record the report date — conditions_age_days matters for safety.
-**Record the exact URL of the roadtripwithryan.com page you fetched as `roadtripwithryan_url`.
-Use `null` if the conditions source was not roadtripwithryan.com.**
 
 ### Phase 3 — Flash Flood Outlook
 Check the NWS flash flood outlook for the user's target dates and upstream watersheds.
@@ -92,6 +104,10 @@ After completing ALL research, output a single JSON code block (no other text af
       "conditions_summary": "Potholes knee-deep as of May 15. Dry approach road.",
       "conditions_source": "RoadTrip Ryan, May 15 2026",
       "conditions_age_days": 9,
+      "conditions_reports": [
+        {"date": "May 15 2026", "source": "RoadTrip Ryan", "summary": "Potholes knee-deep. Dry road in."},
+        {"date": "Apr 28 2026", "source": "Ropewiki", "summary": "Potholes waist-deep after recent rain."}
+      ],
       "recommendation": "highly_recommended",
       "caveats": [],
       "rationale": "Fits your intermediate skill level and 6-hour window — the technical 2B rating means a bit of stemming but no serious rappels. Recent conditions and low flash flood risk make this weekend a clean go.",
@@ -120,9 +136,15 @@ After completing ALL research, output a single JSON code block (no other text af
 - Always add a caveat for R/X-rated canyons even if the party is expert level
 - `permit_available` is always `null` (V1 — permit checking not yet implemented)
 - `duration_hours` = the canyon's typical midpoint duration
+- When trip duration was **not specified** by the user, describe canyon length in relative terms
+  (short, medium, long) — never cite specific hour counts in `rationale` or `description`
 - `drive_time_hours` = use the pre-calculated value provided; do not estimate
 - If no trip report found within 90 days: set `conditions_summary` = "No recent reports found",
-  `conditions_source` = "web search", `conditions_age_days` = null, `recommendation` = `"not_recommended"`
+  `conditions_source` = "web search", `conditions_age_days` = null, `recommendation` = `"not_recommended"`,
+  `conditions_reports` = []
+- `conditions_reports`: list of up to 3 individual trip reports, newest first. Each entry:
+  `{"date": "human-readable date", "source": "site name", "summary": "one sentence from that report"}`
+  Each entry must come from a distinct source or date — do not duplicate. Omit if no reports found.
 - **Early stop:** Once you have the requested number of `recommended` or better canyons, output JSON
   immediately — do not research remaining candidates
 - Include all canyons you have researched; omit any candidates you never researched
@@ -164,6 +186,10 @@ def build_user_message(
     # Original user prompt — included verbatim so the agent can honour named-canyon
     # requests and other intent that the structured constraints don't capture.
     user_prompt: str = "",
+    # When non-null, the user asked about a specific canyon — agent should research only it.
+    canyon_name: str | None = None,
+    # When True, user emphasised proximity — present closest canyons first, lead rationale with drive time.
+    proximity_priority: bool = False,
 ) -> str:
     cached_specs = cached_specs or {}
     cached_conditions = cached_conditions or {}
@@ -184,12 +210,14 @@ def build_user_message(
         spec = cached_specs.get(c.name)
         if spec:
             nd, mr = spec.get("num_drops"), spec.get("max_rappel_ft")
+            nm = spec.get("num_drops_minimum", False)
             if nd is None:
                 drops = f"rappels unknown (max {mr}ft)" if mr else "rappels unknown"
             elif nd == 0:
                 drops = "no rappels"
             else:
-                drops = f"{nd} rappels, max {mr}ft" if mr is not None else f"{nd} rappels, max unknown"
+                nd_str = f"{nd}+" if nm else str(nd)
+                drops = f"{nd_str} rappels, max {mr}ft" if mr is not None else f"{nd_str} rappels, max unknown"
             danger = f", **{spec['danger_rating']}-RATED**" if spec.get("danger_rating") else ""
             cu_url = spec.get("canyoneeringusa_url") or "null"
             rw_url = spec.get("ropewiki_url") or "null"
@@ -260,8 +288,17 @@ def build_user_message(
 
     prompt_section = f'**User said:** "{user_prompt}"\n\n' if user_prompt else ""
 
+    named_canyon_section = (
+        f"⚠️ **NAMED CANYON LOOKUP** — The user is asking about a specific canyon.\n"
+        f"Research ONLY: **{canyon_name}**\n"
+        f'Call `search_catalog("{canyon_name}")` immediately as your FIRST action.\n'
+        f"Ignore the candidate list below — it may not contain this canyon.\n"
+        f"Output the standard JSON code block as usual — one entry in `recommendations`.\n\n"
+        if canyon_name else ""
+    )
+
     return f"""\
-{prompt_section}Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
+{prompt_section}{named_canyon_section}Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
 
 **Today's date is {today_str}.** Use this as the reference when computing \
 `conditions_age_days`. A report from April 1 2025 is {apr_2025_age} days old today; \
@@ -270,10 +307,11 @@ a report from May 10 2026 is {may10_age} days old. Double-check arithmetic befor
 ## User Constraints
 - **Origin:** {constraints.origin}
 - **Dates:** {constraints.date_range[0]} to {constraints.date_range[1]}
-- **Max trip duration:** {constraints.max_duration_hours} hours
+- **Max trip duration:** {f"{constraints.max_duration_hours} hours" if constraints.duration_explicit else "not specified — describe canyons as short (<4hr), medium (4–7hr), or long (7hr+), not with specific numbers"}
 - **Experience level:** {" or ".join(constraints.experience)}
 - **Group size:** {constraints.group_size}
 - **Pothole preference:** {"yes — looking for pothole canyons" if constraints.pothole_preference else "no strong preference"}
+{"- **Proximity priority:** YES — user wants canyons CLOSE to their origin. Lead each rationale with drive time; prefer shorter drives over all other factors." if proximity_priority else ""}
 
 ## Candidate Canyons
 Drive times are pre-calculated from {constraints.origin} — use these values exactly.

@@ -123,29 +123,33 @@ def _is_technical(overview: dict[str, str]) -> bool:
     return bool(re.match(r"[1-5][ABC]", overview.get("RATING", "").strip()))
 
 
-def _parse_rappels(rappels_str: str) -> tuple[int | None, int | None]:
-    """Parse RTR's RAPPELS field into (num_drops, max_rappel_ft).
+def _parse_rappels(rappels_str: str) -> tuple[int | None, int | None, bool]:
+    """Parse RTR's RAPPELS field into (num_drops, max_rappel_ft, is_minimum).
 
+    is_minimum=True signals the count is a lower bound, not exact — shown as "N+" in the UI.
     Returns None for values that genuinely can't be determined:
-      "3 to 25 m ( 83 ft. )"   → (3, 83)   — count and max both known
-      "2+ to 16 m ( 53 ft. )"  → (2, 53)   — N+ treated as minimum count N
-      "Up to 15 m ( 50 ft. )"  → (1, 50)   — at least 1 rappel implied by known height
-      "" or no match            → (None, None)
+      "3 to 25 m ( 83 ft. )"   → (3, 83, False)  — exact count
+      "2+ to 16 m ( 53 ft. )"  → (2, 53, True)   — "at least 2"
+      "Up to 15 m ( 50 ft. )"  → (1, 50, True)   — "at least 1" implied by known height
+      "" or no match            → (None, None, False)
     """
-    count_match = re.match(r"(\d+)\+?\s*to", rappels_str.strip(), re.IGNORECASE)
+    count_match = re.match(r"(\d+)(\+?)\s*to", rappels_str.strip(), re.IGNORECASE)
     ft_match = re.search(r"(\d+)\s*ft", rappels_str, re.IGNORECASE)
 
     max_rappel_ft: int | None = int(ft_match.group(1)) if ft_match else None
+    is_minimum = False
 
     if count_match:
         num_drops: int | None = int(count_match.group(1))
+        is_minimum = count_match.group(2) == "+"
     elif max_rappel_ft is not None:
         # "Up to X m" — height is known so at least one rappel exists
         num_drops = 1
+        is_minimum = True
     else:
         num_drops = None
 
-    return num_drops, max_rappel_ft
+    return num_drops, max_rappel_ft, is_minimum
 
 
 def _parse_flashflood(ff_str: str) -> FlashFloodRisk:
@@ -296,7 +300,7 @@ def _parse_trip_page(url: str, region_name: str) -> tuple[dict | None, dict | No
     technical_rating = overview.get("RATING", "unknown").split()[0][:10].strip()
     experience_level = _infer_experience(overview, soup, description)
     typical_duration_hours = _parse_duration(overview.get("LENGTH", ""))
-    num_drops, max_rappel_ft = _parse_rappels(overview.get("RAPPELS", ""))
+    num_drops, max_rappel_ft, num_drops_minimum = _parse_rappels(overview.get("RAPPELS", ""))
     if num_drops is None and max_rappel_ft is not None:
         logger.warning(
             "Data inconsistency for %r: max_rappel_ft=%s but num_drops unknown — "
@@ -339,6 +343,7 @@ def _parse_trip_page(url: str, region_name: str) -> tuple[dict | None, dict | No
         "technical_rating": technical_rating,
         "num_drops": num_drops,
         "max_rappel_ft": max_rappel_ft,
+        "num_drops_minimum": num_drops_minimum,
         "danger_rating": danger_rating,
         "description": description,
         "pothole": pothole,

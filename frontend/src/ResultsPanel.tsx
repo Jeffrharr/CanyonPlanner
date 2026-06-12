@@ -15,7 +15,7 @@
  */
 
 import { useState } from 'react'
-import type { CanyonRecommendation, EvalResult, PlannerResponse, RecommendationRating } from './types'
+import type { CanyonRecommendation, ConditionsReport, EvalResult, PlannerResponse, RecommendationRating } from './types'
 
 // ---------------------------------------------------------------------------
 // Props types
@@ -131,6 +131,40 @@ function EvalScores({ eval: e }: { eval: EvalResult }) {
 }
 
 // ---------------------------------------------------------------------------
+// ConditionsHistory — collapsible list of up to 3 raw trip reports
+// ---------------------------------------------------------------------------
+
+function ConditionsHistory({ reports }: { reports: ConditionsReport[] }) {
+  const [open, setOpen] = useState(false)
+  if (reports.length === 0) return null
+
+  return (
+    <div className="mt-1">
+      <button
+        onClick={() => setOpen(o => !o)}
+        className="flex items-center gap-1 text-xs text-slate-400 hover:text-slate-600"
+      >
+        Trip reports ({reports.length})
+        <span className="text-[10px]">{open ? '▲' : '▼'}</span>
+      </button>
+
+      {open && (
+        <ul className="mt-1.5 space-y-1.5">
+          {reports.map((r, i) => (
+            <li key={i} className="text-xs text-slate-500 border-l-2 border-slate-200 pl-2">
+              <span className="font-medium text-slate-600">{r.date}</span>
+              <span className="mx-1 text-slate-300">·</span>
+              <span className="text-slate-400">{r.source}</span>
+              <span className="block mt-0.5">{r.summary}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // CanyonCard — one card per canyon recommendation
 // ---------------------------------------------------------------------------
 
@@ -175,7 +209,7 @@ function CanyonCard({ rec }: CanyonCardProps) {
             ? (rec.max_rappel_ft != null ? `unknown (max ${rec.max_rappel_ft}ft)` : 'unknown')
             : rec.num_drops === 0
               ? 'none'
-              : `${rec.num_drops} (max ${rec.max_rappel_ft != null ? rec.max_rappel_ft + 'ft' : 'unknown'})`
+              : `${rec.num_drops}${rec.num_drops_minimum ? '+' : ''} (max ${rec.max_rappel_ft != null ? rec.max_rappel_ft + 'ft' : 'unknown'})`
         } />
         <Stat label="Potholes"    value={rec.pothole ? 'yes' : 'no'} />
         <Stat label="Permit"      value={rec.permit_required ? 'required' : 'none'} />
@@ -197,6 +231,7 @@ function CanyonCard({ rec }: CanyonCardProps) {
         {rec.conditions_age_days !== null &&
           <span className="ml-1 text-slate-400">({rec.conditions_age_days}d ago)</span>
         }
+        <ConditionsHistory reports={rec.conditions_reports ?? []} />
       </div>
 
       {/* Beta links — external research sources */}

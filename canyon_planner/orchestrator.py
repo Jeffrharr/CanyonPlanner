@@ -12,9 +12,9 @@ from langsmith.wrappers import wrap_anthropic
 from . import cache as spec_cache
 from .catalog import filter_canyons, hybrid_filter_canyons, search_catalog
 from .evaluator import evaluate_response
-from .models import CanyonRecommendation, PlannerResponse, RecommendationRating, UserConstraints
+from .models import CanyonRecommendation, ConditionsReport, PlannerResponse, RecommendationRating, UserConstraints
 from .prompts import SYSTEM_PROMPT, build_user_message
-from .tools import geocode, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
+from .tools import geocode, get_conditions, get_drive_time_hours, get_nws_flash_flood_alerts, web_fetch, web_search
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +22,13 @@ MODEL = "claude-haiku-4-5-20251001"
 PARSE_MODEL = "claude-haiku-4-5-20251001"
 MAX_ITERATIONS = 60
 MAX_DRIVE_HOURS = 8.0
+PROXIMITY_DRIVE_HOURS = 4.0   # hard cutoff when proximity_priority=True
+PROXIMITY_POOL_SIZE = 20      # closest N canyons by haversine to advance to drive-time calc
+
+
+def _haversine_deg(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """Approximate distance in degrees — sufficient for sorting canyons within Utah."""
+    return ((lat2 - lat1) ** 2 + (lon2 - lon1) ** 2) ** 0.5
 
 TOOL_DEFS = [
     {
@@ -78,6 +85,26 @@ TOOL_DEFS = [
             },
             "required": ["query"],
         },
+    },
+    {
+        "name": "get_conditions",
+        "description": (
+            "Fetch live trip-report pages from Road Trip Ryan and Ropewiki for a named canyon "
+            "in a single call. Returns raw page text prefixed with source headers. "
+            "Use this as the FIRST Phase 2 action instead of separate web_search + web_fetch calls. "
+            "If neither URL is cached, returns JSON with status='no_urls' and a search hint — "
+            "fall back to web_search in that case."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "canyon_name": {
+                    "type": "string",
+                    "description": "Exact canyon name as shown in the candidate list",
+                },
+            },
+            "required": ["canyon_name"],
+        },
         # Cache the tool definitions along with the system prompt
         "cache_control": {"type": "ephemeral"},
     },
@@ -119,11 +146,16 @@ def _make_executor(
                 origin_lat=origin_lat,
                 origin_lon=origin_lon,
             )
+        if name == "get_conditions":
+            return get_conditions(inputs["canyon_name"], cached_specs)
         return json.dumps({"error": f"unknown tool: {name}"})
     return execute
 
 
-def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
+def _parse_response(
+    response: anthropic.types.Message,
+    cached_specs: dict | None = None,
+) -> PlannerResponse:
     text = "".join(
         block.text for block in response.content if hasattr(block, "text")
     )
@@ -184,6 +216,14 @@ def _parse_response(response: anthropic.types.Message) -> PlannerResponse:
                 r["danger_rating"] = "X"
             else:
                 r["danger_rating"] = None
+
+        # Copy num_drops_minimum from spec cache — the agent doesn't output this flag;
+        # it's a property of how the RTR scraper parsed the rappels field.
+        if cached_specs and "num_drops_minimum" not in r:
+            spec = cached_specs.get(r.get("canyon", ""))
+            if spec and spec.get("num_drops_minimum"):
+                r["num_drops_minimum"] = True
+
         recs.append(CanyonRecommendation(**r))
 
     recommendations = recs
@@ -254,14 +294,31 @@ def _apply_eval_weights(result: PlannerResponse) -> PlannerResponse:
 _CONSTRAINT_SYSTEM = """\
 Extract Utah canyoneering trip constraints from the user's message.
 Today's date is {today}. If no date is mentioned, assume the next upcoming weekend.
-If duration is not mentioned, assume 6 hours.
+If duration is not mentioned, assume 6 hours and set duration_explicit to false.
+If duration IS mentioned (e.g. "6 hours", "half day", "full day"), set duration_explicit to true.
 If group size is not mentioned, assume 4.
 
 For origin: extract only if the user explicitly mentions a city or starting location
 (e.g. "from Denver", "leaving SLC", "near Moab"). If no origin is mentioned, set to null.
 
-For experience, output a JSON array of allowed levels from ["beginner", "intermediate", "expert"].
-Examples:
+For proximity_priority: set to true when the user emphasises closeness or proximity
+(e.g. "close to Moab", "near Zion", "closest canyons", "nearby", "day trip near X",
+"something not too far from"). A bare origin mention without emphasis → false.
+
+For canyon_name: if the query is clearly about ONE specific named canyon, extract that name exactly.
+Examples that set canyon_name:
+- "what are the conditions for Zero Gravity" → "Zero Gravity"
+- "tell me about Leprechaun Canyon" → "Leprechaun Canyon"
+- "how is Shenanigans looking" → "Shenanigans"
+- "beta for Pine Creek" → "Pine Creek"
+- "is Heaps worth doing this weekend" → "Heaps"
+General trip-planning requests (no specific canyon named) → null.
+
+When canyon_name is non-null:
+- experience must be ["beginner", "intermediate", "expert"]  (don't filter by level)
+- max_results must be 1
+
+For experience (when canyon_name is null), output a JSON array of allowed levels:
 - "beginner" → ["beginner"]
 - "intermediate" → ["intermediate"]
 - "expert" → ["expert"]
@@ -269,20 +326,21 @@ Examples:
 - "beginner or intermediate" → ["beginner", "intermediate"]
 - "all levels" / "any experience" → ["beginner", "intermediate", "expert"]
 - Not mentioned → ["intermediate"]
-- Query is about a specific named canyon (e.g. "tell me about Leprechaun Canyon") → ["beginner", "intermediate", "expert"]
 
 For max_results: if the user requests a specific number of options or recommendations
 (e.g. "give me 5 options", "I want 4 choices", "show me 2 canyons"), set max_results to
-that number. If the query is about a single specific named canyon, set max_results to 1.
-Otherwise default to 3.
+that number. If canyon_name is non-null, set max_results to 1. Otherwise default to 3.
 
 Always reply with ONLY a valid JSON object — no prose, no explanation, even if the query
 seems unusual. Use defaults for any field not mentioned:
 {{
+  "proximity_priority": false,
+  "canyon_name": "Canyon Name or null",
   "origin": "City, State or null",
   "start_date": "YYYY-MM-DD",
   "end_date": "YYYY-MM-DD",
   "max_duration_hours": 6.0,
+  "duration_explicit": false,
   "experience": ["beginner"|"intermediate"|"expert", ...],
   "group_size": 4,
   "pothole_preference": false,
@@ -324,10 +382,15 @@ def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserCon
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     raw_origin = data.get("origin")
     origin = raw_origin if isinstance(raw_origin, str) and raw_origin.strip() else None
+    raw_canyon = data.get("canyon_name")
+    canyon_name = raw_canyon if isinstance(raw_canyon, str) and raw_canyon.strip() else None
     return UserConstraints(
+        proximity_priority=bool(data.get("proximity_priority", False)),
+        canyon_name=canyon_name,
         origin=origin,
         date_range=(data.get("start_date", today_str), data.get("end_date", today_str)),
         max_duration_hours=float(data.get("max_duration_hours", 6.0)),
+        duration_explicit=bool(data.get("duration_explicit", False)),
         experience=experience,
         group_size=int(data.get("group_size", 4)),
         pothole_preference=bool(data.get("pothole_preference", False)),
@@ -378,11 +441,31 @@ def run_planner(
     if on_progress:
         on_progress("geocoded", {"origin": origin_label if origin_lat is not None else None})
 
-    # First pass: broad filter without drive times to get geocoding targets
-    pre_candidates = filter_canyons(
-        max_duration=constraints.max_duration_hours,
-        experience=constraints.experience,
+    # Named-canyon queries must not be filtered by experience level — the requested
+    # canyon may be expert-rated even if the user didn't specify a level.
+    filter_experience = (
+        ["beginner", "intermediate", "expert"]
+        if constraints.canyon_name
+        else constraints.experience
     )
+
+    # Proximity mode: get a large pool, sort by straight-line distance, keep the
+    # closest N. This ensures drive-time budget is spent on geographically near
+    # canyons rather than a random broad sample.
+    if constraints.proximity_priority and origin_lat is not None and origin_lon is not None:
+        pool = filter_canyons(
+            max_duration=constraints.max_duration_hours,
+            experience=filter_experience,
+            max_candidates=50,
+        )
+        pool.sort(key=lambda c: _haversine_deg(origin_lat, origin_lon, c.trailhead_lat, c.trailhead_lon))
+        pre_candidates = pool[:PROXIMITY_POOL_SIZE]
+    else:
+        pre_candidates = filter_canyons(
+            max_duration=constraints.max_duration_hours,
+            experience=filter_experience,
+        )
+
     if not pre_candidates:
         raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
 
@@ -401,18 +484,30 @@ def run_planner(
     if on_progress:
         on_progress("drive_times", {})
 
+    # Proximity mode uses a tighter drive-time cutoff; normal mode uses the global default.
+    effective_max_drive = (
+        PROXIMITY_DRIVE_HOURS
+        if constraints.proximity_priority and origin_lat is not None
+        else MAX_DRIVE_HOURS
+    )
+
     # Second pass: hybrid retrieval with drive times known — semantic ranking + hard filters
     filter_result = hybrid_filter_canyons(
         prompt=prompt,
         max_duration=constraints.max_duration_hours,
-        experience=constraints.experience,
+        experience=filter_experience,
         drive_times=drive_times,
-        max_drive_hours=MAX_DRIVE_HOURS,
+        max_drive_hours=effective_max_drive,
         max_candidates=5,
         n_wildcards=2,
     )
     candidates = filter_result.candidates
     medium_matches = filter_result.medium_matches
+
+    # Proximity mode: re-sort by drive time so closest canyons lead the agent's list.
+    # Semantic rank is still used for the initial pool selection above; drive time wins here.
+    if constraints.proximity_priority and drive_times:
+        candidates.sort(key=lambda c: drive_times.get(c.name, 999))
 
     # Report whether semantic ranking was used (vector index present) or fell back to hard-filter
     if on_progress:
@@ -421,7 +516,7 @@ def run_planner(
     if not candidates:
         if origin_lat is not None:
             raise ValueError(
-                f"No canyons within {MAX_DRIVE_HOURS}hr drive of {origin_label}. "
+                f"No canyons within {effective_max_drive}hr drive of {origin_label}. "
                 "Try a different origin."
             )
         raise ValueError("No canyons match your constraints — try relaxing duration or experience.")
@@ -455,6 +550,8 @@ def run_planner(
         max_results=constraints.max_results,
         medium_matches=medium_matches,
         user_prompt=prompt,
+        canyon_name=constraints.canyon_name,
+        proximity_priority=constraints.proximity_priority,
     )
     messages: list[dict] = [{"role": "user", "content": user_message}]
 
@@ -487,7 +584,7 @@ def run_planner(
         )
 
         if response.stop_reason == "end_turn":
-            result = _parse_response(response)
+            result = _parse_response(response, cached_specs=cached_specs)
 
             # Emit a "found" event for each recommended canyon so the frontend
             # can show a running count as the result is parsed.
@@ -517,6 +614,31 @@ def run_planner(
             # Adjust recommendation tiers using weighted evaluator scores. Never raises —
             # canyons with eval=None or hard-cutoff "not_recommended" are left unchanged.
             result = _apply_eval_weights(result)
+
+            # Persist conditions history and backfill conditions_reports so the frontend
+            # shows the full historical picture (across runs), not just the current run.
+            conditions_history = spec_cache.load_history()
+            conditions_history = spec_cache.update_history_from_recommendations(
+                conditions_history, result.recommendations
+            )
+            spec_cache.save_history(conditions_history)
+            updated_recs = []
+            for rec in result.recommendations:
+                hist = conditions_history.get(rec.canyon, [])
+                # Fall back to conditions cache if history is empty (e.g. first run with
+                # this feature, or canyon whose conditions were cached before history existed)
+                if not hist:
+                    cached_reports = updated_conds.get(rec.canyon, {}).get("conditions_reports", [])
+                    hist = cached_reports
+                if hist:
+                    reports = [
+                        ConditionsReport(date=e["date"], source=e["source"], summary=e["summary"])
+                        for e in hist
+                    ]
+                    rec = rec.model_copy(update={"conditions_reports": reports})
+                updated_recs.append(rec)
+            result = result.model_copy(update={"recommendations": updated_recs})
+
             return result
 
         if response.stop_reason == "tool_use":
@@ -537,6 +659,8 @@ def run_planner(
                             on_progress("fetching", {"url": block.input.get("url", "")[:80]})
                         elif block.name == "search_catalog":
                             on_progress("searching_catalog", {"query": block.input.get("query", "")[:60]})
+                        elif block.name == "get_conditions":
+                            on_progress("fetching", {"url": f"conditions: {block.input.get('canyon_name', '')}"})
                     result = execute_tool(block.name, block.input)
                     tool_results.append(
                         {

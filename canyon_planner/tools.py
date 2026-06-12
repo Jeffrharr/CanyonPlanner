@@ -71,6 +71,40 @@ def get_drive_time_hours(
     return None
 
 
+def get_conditions(canyon_name: str, cached_specs: dict) -> str:
+    """Fetch live trip-report pages from Road Trip Ryan and Ropewiki for a named canyon.
+
+    Looks up rtr_url and ropewiki_url from the spec cache, fetches both pages in sequence,
+    and returns their raw text content prefixed with source headers. The agent parses the
+    returned text for dates, conditions summaries, and individual trip reports.
+
+    Returns a message suggesting web_search if neither URL is known — the agent can then
+    search for the RTR page and call web_fetch manually.
+    """
+    spec = cached_specs.get(canyon_name, {})
+    rtr_url: str | None = spec.get("rtr_url")
+    ropewiki_url: str | None = spec.get("ropewiki_url")
+
+    if not rtr_url and not ropewiki_url:
+        return json.dumps({
+            "status": "no_urls",
+            "message": (
+                f"No RTR or Ropewiki URLs cached for {canyon_name!r}. "
+                f"Search '[canyon name] site:roadtripwithryan.com' then web_fetch the result."
+            ),
+        })
+
+    parts: list[str] = []
+    if rtr_url:
+        content = web_fetch(rtr_url, max_chars=6000)
+        parts.append(f"=== Road Trip Ryan ({rtr_url}) ===\n{content}")
+    if ropewiki_url:
+        content = web_fetch(ropewiki_url, max_chars=6000)
+        parts.append(f"=== Ropewiki ({ropewiki_url}) ===\n{content}")
+
+    return "\n\n".join(parts)
+
+
 def get_nws_flash_flood_alerts(state: str = "UT") -> dict:
     try:
         response = httpx.get(
