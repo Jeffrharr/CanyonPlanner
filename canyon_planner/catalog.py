@@ -249,7 +249,9 @@ def search_catalog(
     if not matches:
         try:
             if index_exists():
-                matches = query_similar(query, n_results=max_results)
+                canyon_by_name = {c.name: c for c in CANYONS}
+                names = query_similar(query, n_results=max_results)
+                matches = [canyon_by_name[n] for n in names if n in canyon_by_name]
         except Exception:
             pass
 

@@ -183,12 +183,15 @@ Examples:
 - "beginner or intermediate" → ["beginner", "intermediate"]
 - "all levels" / "any experience" → ["beginner", "intermediate", "expert"]
 - Not mentioned → ["intermediate"]
+- Query is about a specific named canyon (e.g. "tell me about Leprechaun Canyon") → ["beginner", "intermediate", "expert"]
 
 For max_results: if the user requests a specific number of options or recommendations
 (e.g. "give me 5 options", "I want 4 choices", "show me 2 canyons"), set max_results to
-that number. Otherwise default to 3.
+that number. If the query is about a single specific named canyon, set max_results to 1.
+Otherwise default to 3.
 
-Reply with ONLY a JSON object — no prose:
+Always reply with ONLY a valid JSON object — no prose, no explanation, even if the query
+seems unusual. Use defaults for any field not mentioned:
 {{
   "origin": "City, State",
   "start_date": "YYYY-MM-DD",
@@ -221,17 +224,22 @@ def parse_constraints_from_prompt(prompt: str, verbose: bool = False) -> UserCon
     text = response.content[0].text.strip()
     # Strip markdown fences if present
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.DOTALL).strip()
-    data = json.loads(text)
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        logger.warning("Constraint extraction returned non-JSON %r — using defaults", text[:120])
+        data = {}
 
     experience_raw = data.get("experience", ["intermediate"])
     experience: list[str] = (
         experience_raw if isinstance(experience_raw, list) else [experience_raw]
     )
 
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     return UserConstraints(
-        origin=data["origin"],
-        date_range=(data["start_date"], data["end_date"]),
-        max_duration_hours=float(data["max_duration_hours"]),
+        origin=data.get("origin", "Salt Lake City, Utah"),
+        date_range=(data.get("start_date", today_str), data.get("end_date", today_str)),
+        max_duration_hours=float(data.get("max_duration_hours", 6.0)),
         experience=experience,
         group_size=int(data.get("group_size", 4)),
         pothole_preference=bool(data.get("pothole_preference", False)),
@@ -338,6 +346,7 @@ def run_planner(
         cached_flash_flood=cached_flash_flood,
         max_results=constraints.max_results,
         medium_matches=medium_matches,
+        user_prompt=prompt,
     )
     messages: list[dict] = [{"role": "user", "content": user_message}]
 

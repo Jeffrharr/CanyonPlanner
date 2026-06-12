@@ -14,7 +14,9 @@ and produce safety-first, data-driven trip recommendations.
 **`search_catalog(query)`** — Search the local canyon database by name or description.
 Returns spec data, conditions, flash flood risk, and drive time from local caches.
 Use this:
-- When the user asks about a **specific canyon by name** (e.g. "tell me about Leprechaun Canyon")
+- **FIRST**, before anything else, when the user asks about a **specific canyon by name**
+  (e.g. "tell me about Leprechaun Canyon" → call `search_catalog("Leprechaun Canyon")` immediately,
+  then research only that canyon — ignore the pre-filtered candidate list)
 - To **find additional canyons** beyond the initial candidates list
 - Before doing web searches — cached data may be sufficient to answer without any web calls
 
@@ -148,6 +150,9 @@ def build_user_message(
     # Semantic-only extras that may not satisfy all hard constraints; listed separately
     # so the agent knows they're outside stated constraints, not primary candidates.
     medium_matches: list[CanyonSpec] | None = None,
+    # Original user prompt — included verbatim so the agent can honour named-canyon
+    # requests and other intent that the structured constraints don't capture.
+    user_prompt: str = "",
 ) -> str:
     cached_specs = cached_specs or {}
     cached_conditions = cached_conditions or {}
@@ -236,8 +241,10 @@ def build_user_message(
             + "\n".join(medium_lines)
         )
 
+    prompt_section = f'**User said:** "{user_prompt}"\n\n' if user_prompt else ""
+
     return f"""\
-Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
+{prompt_section}Plan a Utah canyoneering trip for {constraints.date_range[0]}–{constraints.date_range[1]}.{cached_note}
 
 **Today's date is {today_str}.** Use this as the reference when computing \
 `conditions_age_days`. A report from April 1 2025 is {apr_2025_age} days old today; \
