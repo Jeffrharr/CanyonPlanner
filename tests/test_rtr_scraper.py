@@ -27,15 +27,8 @@ def test_parse_rappels_n_plus():
 
 
 def test_parse_rappels_up_to():
-    """'Up to X m (Y ft.)' returns (None, Y) — max known but count unspecified.
-
-    This is an inconsistent state: max_rappel_ft is known but num_drops is not.
-    The calling code in _parse_trip_page logs a WARNING for this case so it can
-    be manually reviewed against the source page.
-    """
-    num_drops, max_rappel_ft = _parse_rappels("Up to 15 m ( 50 ft. )")
-    assert num_drops is None
-    assert max_rappel_ft == 50
+    """'Up to X m (Y ft.)' returns (1, Y) — at least one rappel implied by known height."""
+    assert _parse_rappels("Up to 15 m ( 50 ft. )") == (1, 50)
 
 
 def test_parse_rappels_single_drop():

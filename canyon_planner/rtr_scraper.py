@@ -126,17 +126,24 @@ def _is_technical(overview: dict[str, str]) -> bool:
 def _parse_rappels(rappels_str: str) -> tuple[int | None, int | None]:
     """Parse RTR's RAPPELS field into (num_drops, max_rappel_ft).
 
-    Returns None for any value that can't be determined from the string:
-      "3 to 25 m ( 83 ft. )"   → (3, 83)    — count and max both known
-      "2+ to 16 m ( 53 ft. )"  → (2, 53)    — N+ treated as minimum count N
-      "Up to 15 m ( 50 ft. )"  → (None, 50) — max known, count not given
+    Returns None for values that genuinely can't be determined:
+      "3 to 25 m ( 83 ft. )"   → (3, 83)   — count and max both known
+      "2+ to 16 m ( 53 ft. )"  → (2, 53)   — N+ treated as minimum count N
+      "Up to 15 m ( 50 ft. )"  → (1, 50)   — at least 1 rappel implied by known height
       "" or no match            → (None, None)
     """
     count_match = re.match(r"(\d+)\+?\s*to", rappels_str.strip(), re.IGNORECASE)
-    num_drops: int | None = int(count_match.group(1)) if count_match else None
-
     ft_match = re.search(r"(\d+)\s*ft", rappels_str, re.IGNORECASE)
+
     max_rappel_ft: int | None = int(ft_match.group(1)) if ft_match else None
+
+    if count_match:
+        num_drops: int | None = int(count_match.group(1))
+    elif max_rappel_ft is not None:
+        # "Up to X m" — height is known so at least one rappel exists
+        num_drops = 1
+    else:
+        num_drops = None
 
     return num_drops, max_rappel_ft
 
