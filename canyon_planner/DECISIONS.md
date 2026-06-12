@@ -219,6 +219,21 @@ This keeps re-runs clean without requiring diff logic on the catalog.
 
 ---
 
+## Origin resolution: prompt extraction → browser geolocation → skip drive times
+
+**Decision:** `UserConstraints.origin` is `Optional[str] = None`. `run_planner` resolves the user's starting location in priority order:
+1. **Prompt-extracted origin** — if Haiku parses a city/location from the natural language prompt (e.g. "from Denver"), geocode it and use the resulting lat/lon.
+2. **Browser geolocation** — if no origin was in the prompt but `browser_coords` was supplied (via `PlanRequest.origin_lat/origin_lon`), use those coordinates directly.
+3. **No origin** — if neither is available, drive times are skipped entirely. The planner still runs; candidates are selected by duration and experience only.
+
+**Why optional, not required?** Forcing users to state an origin before they can query removes utility from natural queries like "tell me about Leprechaun Canyon" that have no travel context. Drive time is nice-to-have; omitting it is always better than rejecting the request.
+
+**Browser geolocation UX:** The frontend calls `navigator.geolocation.getCurrentPosition()` silently on mount. If the user denies permission or the call times out, the coordinate fields are simply omitted from the POST body — no prompt, no error. The API treats missing coords as "no location provided" and falls back to path (3) above.
+
+**Why not always derive coords from browser?** The browser location is a coarse fallback — it's the user's physical location, not their intended departure city. If the user says "from Denver" from their house in Moab, Haiku's extracted origin is more useful than the browser's GPS. Prompt extraction takes priority.
+
+---
+
 ## `low_confidence` is computed by Python, not produced by the LLM
 
 **Decision:** `EvalResult.low_confidence` is set by a Pydantic `model_validator` from the four integer scores, not requested from the LLM.

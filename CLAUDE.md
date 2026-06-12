@@ -47,6 +47,10 @@ npm run build
 
 Run the API and the dev server at the same time for full end-to-end dev.
 
+The frontend requests browser geolocation on mount (silently ignored if denied) and sends
+`origin_lat`/`origin_lon` in every plan request. The API uses these as a fallback when no
+origin is mentioned in the prompt. Drive times are skipped entirely when no location is known.
+
 **⚠ Type sync:** `frontend/src/types.ts` is a manual TypeScript mirror of the Python
 Pydantic models. Any change to `models.py` (`CanyonRecommendation`, `PlannerResponse`)
 must be mirrored in `types.ts` in the same commit. See `canyon_planner/DECISIONS.md`.
